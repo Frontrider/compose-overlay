@@ -1,0 +1,16 @@
+services:
+  whoami:
+    image: traefik/whoami:latest
+    ports:
+      - "${WHOAMI_PORT}:80"
+    labels:
+      caddy: ":${CADDY_PORT}"
+      caddy.reverse_proxy: "{{upstreams 80}}"
+  caddy:
+    image: caddy:2-alpine
+    depends_on:
+      - whoami
+    ports:
+      - "${CADDY_PORT}:${CADDY_PORT}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro

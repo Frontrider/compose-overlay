@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "compose-overlay"
+version = "0.0.0"
+description = "Overlay compose CLI workflows on Docker Compose or udocker"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = ["pyyaml>=5.0"]
+
+[project.optional-dependencies]
+dev = ["pytest>=7", "build>=1"]
+
+[project.scripts]
+compose-overlay = "app_manager.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+    "integration: needs udocker, network access and real containers",
+]

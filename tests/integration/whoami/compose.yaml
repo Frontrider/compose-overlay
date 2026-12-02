@@ -1,0 +1,5 @@
+services:
+  whoami:
+    image: traefik/whoami:latest
+    ports:
+      - "${WHOAMI_PORT}:80"
