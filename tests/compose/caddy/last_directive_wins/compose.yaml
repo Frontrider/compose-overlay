@@ -1,0 +1,11 @@
+services:
+  first:
+    image: first
+    labels:
+      caddy: blog.example.com
+      caddy.reverse_proxy: 127.0.0.1:9000
+  second:
+    image: second
+    labels:
+      caddy: blog.example.com
+      caddy.reverse_proxy: 127.0.0.1:9001

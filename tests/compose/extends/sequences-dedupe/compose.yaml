@@ -1,0 +1,12 @@
+services:
+  base:
+    image: busybox
+    cap_add:
+      - NET_ADMIN
+      - SYS_TIME
+
+  app:
+    extends: base
+    cap_add:
+      - SYS_TIME
+      - SYS_PTRACE

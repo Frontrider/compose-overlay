@@ -1,0 +1,12 @@
+services:
+  base:
+    image: busybox
+    labels:
+      base: "1"
+      shared: base
+
+  app:
+    extends: base
+    labels:
+      shared: app
+      app: "2"

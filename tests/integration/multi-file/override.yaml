@@ -1,0 +1,15 @@
+services:
+  app:
+    environment:
+      SHARED: override
+      EXTRA: extra
+    logging:
+      options:
+        max-file: "3"
+        labels: app
+    ports: !override
+      - "18081:81"
+
+  override_only:
+    image: busybox:latest
+    command: ["true"]

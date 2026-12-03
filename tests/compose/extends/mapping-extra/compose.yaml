@@ -1,0 +1,31 @@
+services:
+  base:
+    image: busybox
+    labels:
+      - base=1
+      - shared=base
+    annotations:
+      base: "1"
+      shared: base
+    storage_opt:
+      size: 10G
+      shared: base
+    ulimits:
+      nofile:
+        soft: 1024
+        hard: 2048
+      core: 0
+
+  app:
+    extends: base
+    labels:
+      - shared=app
+      - app=2
+    annotations:
+      shared: app
+      app: "2"
+    storage_opt:
+      shared: app
+    ulimits:
+      nofile:
+        soft: 2048

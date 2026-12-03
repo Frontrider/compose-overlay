@@ -1,0 +1,12 @@
+services:
+  base:
+    image: busybox
+    ports:
+      - "8080:80"
+
+  app:
+    extends: base
+    ports:
+      - target: 80
+        published: 8080
+        protocol: tcp

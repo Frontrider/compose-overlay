@@ -1,0 +1,13 @@
+services:
+  tmp:
+    image: busybox:latest
+    volumes:
+      - cache:/cache
+    command: ["sh", "-c", "echo tmp > /cache/data"]
+
+volumes:
+  cache:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs

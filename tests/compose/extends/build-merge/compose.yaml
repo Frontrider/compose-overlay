@@ -1,0 +1,26 @@
+services:
+  base:
+    image: busybox
+    build:
+      context: ./base-context
+      dockerfile: Basefile
+      args:
+        A: one
+        B: base
+      labels:
+        base: "1"
+        shared: base
+      extra_hosts:
+        - "base-host:1.1.1.1"
+
+  app:
+    extends: base
+    build:
+      context: ./app-context
+      args:
+        B: app
+        C: three
+      labels:
+        shared: app
+      extra_hosts:
+        - "app-host:2.2.2.2"

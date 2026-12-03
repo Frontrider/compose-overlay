@@ -1,0 +1,14 @@
+services:
+  stop:
+    image: busybox:latest
+    stop_signal: SIGUSR1
+    stop_grace_period: 2s
+    volumes:
+      - ./out:/out
+    command:
+      - sh
+      - -c
+      - >-
+        trap 'echo stop > /out/stop' USR1;
+        echo started > /out/started;
+        while true; do sleep 1; done

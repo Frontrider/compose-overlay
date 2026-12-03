@@ -1,0 +1,28 @@
+services:
+  base:
+    image: busybox
+    deploy:
+      replicas: 1
+      labels:
+        base: "1"
+        shared: base
+      placement:
+        constraints:
+          - node.role == manager
+      resources:
+        limits:
+          cpus: "1"
+          memory: 512M
+
+  app:
+    extends: base
+    deploy:
+      replicas: 2
+      labels:
+        shared: app
+      placement:
+        constraints:
+          - node.labels.zone == east
+      resources:
+        limits:
+          memory: 1G

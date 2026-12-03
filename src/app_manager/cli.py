@@ -26,6 +26,7 @@ from .caddy import (
     remove_caddy_config,
 )
 from .data import DataError, resolve_data_dir
+from .locking import LockError, ProjectLock
 from .project import (
     Project,
     ProjectError,
@@ -223,10 +224,12 @@ def _add_shared_options(parser: argparse.ArgumentParser, *, suppress: bool) -> N
     parser.add_argument(
         "-f",
         "--file",
-        dest="compose_file",
+        dest="compose_files",
+        action="append",
         default=default,
         metavar="FILE",
-        help="compose file to use, relative to the target folder",
+        help="compose file to use, relative to the target folder; repeat for "
+        "multiple files",
     )
     parser.add_argument(
         "--project-name",
@@ -336,7 +339,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         project = resolve_project(
             path,
-            compose_file=namespace.compose_file,
+            compose_files=namespace.compose_files,
             project_name=namespace.project_name,
             env_file=namespace.env_file,
         )
@@ -347,6 +350,28 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         backend = resolve_backend(namespace.compose_command)
     except BackendError as exc:
         return _fail(exc)
+
+    if namespace.command in ("up", "down"):
+        try:
+            with ProjectLock.for_project(project.directory):
+                return _execute_project_command(
+                    namespace, project, backend, passthrough
+                )
+        except LockError as exc:
+            return _fail(exc)
+
+    return _execute_project_command(
+        namespace, project, backend, passthrough
+    )
+
+
+def _execute_project_command(
+    namespace,
+    project: Project,
+    backend: ComposeBackend,
+    passthrough: Sequence[str],
+) -> int:
+    """Prepare project state and run one project-level compose command."""
 
     if backend.kind == "udocker-compose":
         try:
@@ -505,9 +530,11 @@ def _report_target(
 ) -> None:
     stderr = sys.stderr
     print(f"target: {project.directory}", file=stderr)
-    print(f"compose file: {project.compose_file}", file=stderr)
+    for compose_file in project.compose_files:
+        print(f"compose file: {compose_file}", file=stderr)
     for included in project.included_files:
-        print(f"included compose file: {included}", file=stderr)
+        if included not in project.compose_files:
+            print(f"included compose file: {included}", file=stderr)
     print(
         f"project name: {project.project_name or 'auto (from compose file)'}",
         file=stderr,

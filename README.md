@@ -2,7 +2,18 @@
 
 This is a small python program that manages deployments set up via docker compose.
 Compatible with termux's udocker. 
-Derived from [udocker-compose](https://github.com/apnn633/udocker-compose)
+Derived from:
+https://github.com/apnn633/udocker-compose
+https://github.com/jimkardy/ucompose-for-udocker
+
+
+This is NOT a full 100% compatibility layer with docker compose, but most likely close enough for small deployments that scale for your phone/tablet. parsing is tested against the real docker compose's output to improve parity as much as possible.
+
+This is a lot of jank and deliberate approximations to provide something that should work.
+
+Was also made with a back and forth with deepseek to accelerate development. 100% of the code is up for a replacement if you can do it better or cleaner.
+It's not that I don't care about the quality of this code, but it is also niche enough that getting it working is more important than how it was done.
+
 
 ## What it does
 
@@ -49,26 +60,19 @@ pytest
 
 Each test prints the steps it runs.
 
-The integration tests run on the current host and need `udocker`. The same
-test file runs either directly on a machine or inside the test container.
-
-Locally, run it inside the container image:
-
-```bash
-docker build -f tests/integration/container/Dockerfile \
-  -t compose-overlay-integration .
-docker run --rm --security-opt seccomp=unconfined \
-  --cap-add SYS_PTRACE compose-overlay-integration
-```
-
-CI installs udocker on the runner and runs the same test directly:
+The integration tests run directly on the current host. `udocker` is a
+development dependency, so installing the dev extras is enough; run
+`udocker install` once before the tests.
 
 ```bash
-pytest tests/test_integration_udocker.py
+pip install -e '.[dev]'
+udocker install
+pytest -m integration
 ```
 
-The test pulls the whoami and caddy images and runs both the direct and
-caddy-routed scenarios. Opt out of the integration tests entirely with:
+CI does the same on the runner. The tests pull whoami, caddy and busybox images
+and exercise the supported compose features, including the direct and
+caddy-routed whoami scenarios. Opt out with:
 
 ```bash
 COMPOSE_OVERLAY_INTEGRATION=0 pytest
@@ -120,8 +124,10 @@ compose-overlay /srv/apps/blog/compose.yml down
 ### Compose file lookup
 
 In order: `compose.yaml`, `compose.yml`, `docker-compose.yaml`,
-`docker-compose.yml`. Use `-f/--file` to point at a different file; a relative
-name is resolved against the target folder.
+`docker-compose.yml`, followed by a matching `*.override.*` file when present.
+Use `-f/--file` to point at a different file; repeat it to merge multiple files.
+`COMPOSE_FILE` is also honored. Relative names are resolved against the target
+folder, and later files override earlier ones with Compose merge rules.
 
 Compose still loads `.env` from the project folder on its own. Use
 `--env-file` to load a different one.
@@ -287,8 +293,11 @@ COMPOSE_OVERLAY_DATA=~/compose-overlay-data compose-overlay up
 
 ## Caddy
 
-`--caddy FILE` turns compose labels into a Caddyfile at `FILE` on `up`, so a
-local Caddy can discover the stack:
+`--caddy FILE` turns compose labels into a Caddyfile at `FILE` on `up`. This is
+the udocker polyfill for Docker’s label metadata: Docker-based Caddy proxies can
+read labels directly, while udocker has no equivalent runtime metadata, so
+compose-overlay materializes the selected labels into a file. The result is a
+snapshot taken during `up`, not live label discovery:
 
 ```bash
 compose-overlay up --caddy /etc/caddy/conf.d/blog.caddy
@@ -355,6 +364,8 @@ details are in [docs/udocker.md](docs/udocker.md).
 src/app_manager/
   cli.py        argument parsing and command dispatch
   project.py    target folder / compose file / include resolution
+  compose_model.py  shared YAML loading, interpolation and merging
+  locking.py    process-level project lock
   data.py       --data / COMPOSE_OVERLAY_DATA / XDG data folder
   volumes.py    udocker named-volume mapping and links
   secret_files.py  udocker secret/config file mapping and links

@@ -29,11 +29,13 @@ import hashlib
 import json
 import os
 import re
+import resource
 import shlex
 import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import textwrap
 import threading
 import time
@@ -46,6 +48,27 @@ except ImportError:
     print("Error: PyYAML is required. Please run: pip install pyyaml", file=sys.stderr)
     sys.exit(1)
 
+try:
+    from .compose_model import (
+        ComposeModelError,
+        interpolate,
+        interpolate_string,
+        load_compose_files,
+        load_environment,
+        merge_documents,
+    )
+    from .log_pump import parse_size
+except ImportError:  # the engine is also launched as a standalone script
+    from compose_model import (
+        ComposeModelError,
+        interpolate,
+        interpolate_string,
+        load_compose_files,
+        load_environment,
+        merge_documents,
+    )
+    from log_pump import parse_size
+
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
@@ -55,6 +78,32 @@ STATE_DIR_NAME = ".udocker-compose"
 UDOCKER_BIN = os.environ.get("UDOCKER_COMPOSE_UDOCKER", "udocker")
 EXEC_MODE = os.environ.get("UDOCKER_COMPOSE_EXECMODE", "P1")
 NO_COLOR = os.environ.get("NO_COLOR", "").lower() in ("1", "true", "yes")
+ULIMIT_RESOURCES = {
+    "core": "RLIMIT_CORE",
+    "cpu": "RLIMIT_CPU",
+    "data": "RLIMIT_DATA",
+    "fsize": "RLIMIT_FSIZE",
+    "locks": "RLIMIT_LOCKS",
+    "memlock": "RLIMIT_MEMLOCK",
+    "msgqueue": "RLIMIT_MSGQUEUE",
+    "nice": "RLIMIT_NICE",
+    "nofile": "RLIMIT_NOFILE",
+    "nproc": "RLIMIT_NPROC",
+    "rss": "RLIMIT_RSS",
+    "rtprio": "RLIMIT_RTPRIO",
+    "rttime": "RLIMIT_RTTIME",
+    "sigpending": "RLIMIT_SIGPENDING",
+    "stack": "RLIMIT_STACK",
+}
+
+
+class DependencyConditionError(RuntimeError):
+    """Raised when a dependency condition prevents startup."""
+
+
+class HealthCheckError(DependencyConditionError):
+    """Raised when a dependency does not become healthy."""
+
 
 # ---------------------------------------------------------------------------
 # Utility functions
@@ -62,6 +111,16 @@ NO_COLOR = os.environ.get("NO_COLOR", "").lower() in ("1", "true", "yes")
 
 def _strip_ansi(s):
     return re.sub(r"\x1b\[[0-9;]*m", "", s)
+
+
+def _safe_path_component(value):
+    """Make a value safe for use as one path component."""
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", value).strip("._")
+    if safe != value:
+        digest = hashlib.sha1(value.encode("utf-8")).hexdigest()[:8]
+        safe = f"{safe or 'tmpfs'}-{digest}"
+    return safe or "tmpfs"
+
 
 def log_info(msg):
     if NO_COLOR:
@@ -149,17 +208,14 @@ class ComposeConfig:
         ).lower()
 
         self.profiles = set(profiles or [])
-        self.env = self._load_env(extra_files=env_overrides)
-
-        # Merge multiple compose files in order
-        merged = {}
-        for fp in self.filepaths:
-            with open(fp) as f:
-                raw_text = f.read()
-            raw_text = self._interpolate(raw_text, self.env)
-            doc = yaml.safe_load(raw_text) or {}
-            merged = self._merge_docs(merged, doc)
-        self.raw = merged
+        try:
+            self.raw, self.env = load_compose_files(
+                self.filepaths,
+                self.project_dir,
+                env_files=env_overrides,
+            )
+        except ComposeModelError as exc:
+            raise ValueError(str(exc)) from exc
 
         self.services = {}
         self.networks = {}
@@ -170,57 +226,18 @@ class ComposeConfig:
 
     @staticmethod
     def _merge_docs(base, override):
-        """Deep-merge two compose documents (override wins)."""
-        if not isinstance(base, dict) or not isinstance(override, dict):
-            return override
-        result = dict(base)
-        for key, val in override.items():
-            if key in result and isinstance(result[key], dict) and isinstance(val, dict):
-                result[key] = ComposeConfig._merge_docs(result[key], val)
-            elif key in result and isinstance(result[key], list) and isinstance(val, list):
-                result[key] = result[key] + val
-            else:
-                result[key] = val
-        return result
+        return merge_documents(base, override)
 
     def _load_env(self, extra_files=None):
-        """Load .env file; os.environ takes precedence."""
-        env = dict(os.environ)
-        env_files = [self.project_dir / ".env"]
-        if extra_files:
-            for ef in extra_files:
-                env_files.append(Path(ef).expanduser().resolve())
-        for env_file in env_files:
-            if env_file.exists():
-                for line in env_file.read_text().splitlines():
-                    line = line.strip()
-                    if not line or line.startswith("#"):
-                        continue
-                    if "=" in line:
-                        k, v = line.split("=", 1)
-                        k = k.strip()
-                        if k not in env:
-                            env[k] = v.strip()
-        return env
+        return load_environment(self.project_dir, extra_files)
 
-    def _interpolate(self, value, env):
-        """Recursively substitute ${VAR} / $VAR in compose values."""
-        if isinstance(value, dict):
-            return {k: self._interpolate(v, env) for k, v in value.items()}
-        if isinstance(value, list):
-            return [self._interpolate(v, env) for v in value]
-        if isinstance(value, str):
-            return self._interpolate_string(value, env)
-        return value
+    @staticmethod
+    def _interpolate(value, env):
+        return interpolate(value, env)
 
-    def _interpolate_string(self, s, env):
-        def repl(m):
-            key = m.group(1)
-            default = m.group(2)
-            if key is not None:
-                return env.get(key, default if default is not None else "")
-            return env.get(m.group(3), "")
-        return re.sub(r'\$\{([^}:]+)(?::-([^}]*))?\}|\$(\w+)', repl, s)
+    @staticmethod
+    def _interpolate_string(text, env):
+        return interpolate_string(text, env)
 
     def _parse(self):
         raw_services = self.raw.get("services", {})
@@ -249,8 +266,9 @@ class ComposeConfig:
             "build": svc.get("build"),
             "command": self._normalize_command(svc.get("command")),
             "entrypoint": self._normalize_command(svc.get("entrypoint")),
-            "environment": self._normalize_env(svc.get("environment")),
-            "env_file": self._normalize_list(svc.get("env_file")),
+            "environment": self._environment_with_files(
+                svc.get("environment"), svc.get("env_file")
+            ),
             "volumes": self._normalize_volumes(svc.get("volumes", [])),
             "ports": self._normalize_ports(svc.get("ports", [])),
             "expose": self._normalize_list(svc.get("expose", [])),
@@ -268,7 +286,8 @@ class ComposeConfig:
             "extra_hosts": self._normalize_list(svc.get("extra_hosts")),
             "dns": self._normalize_list(svc.get("dns")),
             "dns_search": self._normalize_list(svc.get("dns_search")),
-            "tmpfs": self._normalize_list(svc.get("tmpfs")),
+            "dns_opt": self._normalize_list(svc.get("dns_opt")),
+            "tmpfs": self._normalize_tmpfs(svc.get("tmpfs")),
             "privileged": svc.get("privileged", False),
             "devices": self._normalize_list(svc.get("devices")),
             "cap_add": self._normalize_list(svc.get("cap_add")),
@@ -307,22 +326,217 @@ class ComposeConfig:
             return cmd
         return cmd  # String form, keep as-is
 
+    def _normalize_tmpfs(self, value):
+        """Normalize the service-level ``tmpfs`` option into a string list."""
+        if value is None:
+            return []
+        if isinstance(value, str):
+            return [value]
+        if isinstance(value, list):
+            entries = []
+            for item in value:
+                if not isinstance(item, str):
+                    raise ValueError(
+                        "tmpfs entries must be strings such as '/run:size=64m'"
+                    )
+                entries.append(item)
+            return entries
+        raise ValueError("tmpfs must be a string or a list of strings")
+
     def _normalize_env(self, env):
-        """Normalize environment variables into a dict"""
+        """Normalize environment variables into a dict.
+
+        A ``None`` value means the variable is unset and must be removed after
+        env_file values are merged.
+        """
         if env is None:
             return {}
         if isinstance(env, dict):
-            return {k: str(v) for k, v in env.items()}
+            result = {}
+            for key, value in env.items():
+                name = str(key)
+                if value is None:
+                    result[name] = self.env.get(name)
+                else:
+                    result[name] = str(value)
+            return result
         if isinstance(env, list):
             result = {}
             for item in env:
+                if not isinstance(item, str):
+                    continue
                 if "=" in item:
-                    k, v = item.split("=", 1)
-                    result[k] = v
+                    key, value = item.split("=", 1)
+                    result[key] = value
                 else:
-                    result[item] = os.environ.get(item, "")
+                    result[item] = self.env.get(item)
             return result
         return {}
+
+    def _environment_with_files(self, environment, env_files):
+        merged = self._read_env_files(env_files)
+        for key, value in self._normalize_env(environment).items():
+            if value is None:
+                merged.pop(key, None)
+            else:
+                merged[key] = value
+        return merged
+
+    def _read_env_files(self, value):
+        merged: dict[str, str] = {}
+        for entry in self._env_file_entries(value):
+            path = entry["path"]
+            if not path.exists():
+                if entry["required"]:
+                    raise ValueError(f"env_file not found: {path}")
+                continue
+            if not path.is_file():
+                raise ValueError(f"env_file is not a file: {path}")
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeError) as exc:
+                raise ValueError(f"cannot read env_file {path}: {exc}") from exc
+            for key, item in self._read_env_values(text, entry["format"]):
+                if item is None:
+                    merged.pop(key, None)
+                else:
+                    merged[key] = item
+        return merged
+
+    def _env_file_entries(self, value):
+        if value is None:
+            return []
+        if isinstance(value, (str, dict)):
+            items = [value]
+        elif isinstance(value, list):
+            items = value
+        else:
+            raise ValueError("env_file must be a string, mapping or list")
+
+        entries = []
+        for item in items:
+            if isinstance(item, str):
+                path_text = item
+                required = True
+                fmt = "docker"
+            elif isinstance(item, dict):
+                path_text = item.get("path")
+                required = item.get("required", True)
+                fmt = item.get("format") or "docker"
+                if not isinstance(path_text, str) or not path_text.strip():
+                    raise ValueError("env_file mapping requires a path")
+                if not isinstance(required, bool):
+                    raise ValueError(
+                        f"env_file {path_text}: required must be a boolean"
+                    )
+                if fmt not in ("docker", "raw"):
+                    raise ValueError(
+                        f"env_file {path_text}: unsupported format {fmt!r}"
+                    )
+            else:
+                raise ValueError(f"invalid env_file entry: {item!r}")
+
+            path = Path(path_text).expanduser()
+            if not path.is_absolute():
+                path = self.project_dir / path
+            entries.append(
+                {
+                    "path": path.resolve(),
+                    "required": required,
+                    "format": fmt,
+                }
+            )
+        return entries
+
+    def _read_env_values(self, text, fmt):
+        values = []
+        for raw in text.splitlines():
+            line = raw.strip() if fmt == "docker" else raw
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            if fmt == "raw":
+                key, separator, value = line.partition("=")
+                key = key.strip()
+                if not key:
+                    continue
+                values.append((key, value if separator else None))
+                continue
+            parsed = self._parse_env_line(line)
+            if parsed is not None:
+                values.append(parsed)
+        return values
+
+    def _parse_env_line(self, line):
+        positions = [
+            position
+            for position in (line.find("="), line.find(":"))
+            if position >= 0
+        ]
+        if not positions:
+            key = line.strip()
+            return (key, None) if key else None
+
+        position = min(positions)
+        key = line[:position].strip()
+        if not key:
+            return None
+        value = line[position + 1 :].strip()
+        if not value:
+            return key, ""
+        if value.startswith("'"):
+            return key, self._parse_single_quoted(value)
+        if value.startswith('"'):
+            return key, self._interpolate_string(
+                self._parse_double_quoted(value), self.env
+            )
+        value = re.split(r"\s+#", value, maxsplit=1)[0].strip()
+        return key, self._interpolate_string(value, self.env)
+
+    @staticmethod
+    def _parse_single_quoted(text):
+        chars = []
+        index = 1
+        while index < len(text):
+            char = text[index]
+            if char == "\\" and index + 1 < len(text):
+                following = text[index + 1]
+                if following in ("'", "\\"):
+                    chars.append(following)
+                else:
+                    chars.append(char)
+                index += 1
+                if following in ("'", "\\"):
+                    index += 1
+                continue
+            if char == "'":
+                return "".join(chars)
+            chars.append(char)
+            index += 1
+        raise ValueError("unterminated single-quoted env value")
+
+    @staticmethod
+    def _parse_double_quoted(text):
+        escapes = {
+            "n": "\n",
+            "r": "\r",
+            "t": "\t",
+            '"': '"',
+            "\\": "\\",
+        }
+        chars = []
+        index = 1
+        while index < len(text):
+            char = text[index]
+            if char == "\\" and index + 1 < len(text):
+                following = text[index + 1]
+                chars.append(escapes.get(following, "\\" + following))
+                index += 2
+                continue
+            if char == '"':
+                return "".join(chars)
+            chars.append(char)
+            index += 1
+        raise ValueError("unterminated double-quoted env value")
 
     def _normalize_list(self, val):
         if val is None:
@@ -544,20 +758,34 @@ class StateManager:
             if pidfile.exists():
                 try:
                     pid = int(pidfile.read_text().strip())
-                    # Check if the process is alive
-                    os.kill(pid, 0)
-                    return pid
-                except (ValueError, ProcessLookupError, PermissionError):
-                    # Try to reap the child and capture its exit code
-                    try:
-                        pid = int(pidfile.read_text().strip())
-                        _, status = os.waitpid(pid, os.WNOHANG)
-                        if status != 0:
-                            exit_code = self._waitstatus_to_exitcode(status)
-                            self._set_last_exit_code_unlocked(service_name, exit_code)
-                    except (ChildProcessError, OSError, ValueError):
-                        pass
+                except ValueError:
                     pidfile.unlink(missing_ok=True)
+                    return None
+
+                # Reap our own child first. A zombie still answers os.kill(pid, 0),
+                # so checking with waitpid is what tells us the service exited.
+                try:
+                    waited_pid, status = os.waitpid(pid, os.WNOHANG)
+                except ChildProcessError:
+                    # After the up daemon forks, service processes are no longer
+                    # its children; fall back to a liveness check.
+                    try:
+                        os.kill(pid, 0)
+                        return pid
+                    except (ProcessLookupError, PermissionError):
+                        pidfile.unlink(missing_ok=True)
+                        return None
+                except OSError:
+                    pidfile.unlink(missing_ok=True)
+                    return None
+
+                if waited_pid == pid:
+                    exit_code = self._waitstatus_to_exitcode(status)
+                    self._set_last_exit_code_unlocked(service_name, exit_code)
+                    pidfile.unlink(missing_ok=True)
+                    return None
+
+                return pid
             return None
 
     @staticmethod
@@ -614,8 +842,54 @@ class StateManager:
     def get_volume_path(self, volume_name):
         return self.volumes_dir / volume_name
 
+    def get_tmpfs_path(self, service_name, container_path):
+        """Host directory backing one service-level tmpfs mount."""
+        digest = hashlib.sha1(
+            container_path.encode("utf-8")
+        ).hexdigest()[:8]
+        leaf = _safe_path_component(
+            container_path.strip("/").replace("/", "_") or "root"
+        )
+        return (
+            Path(tempfile.gettempdir())
+            / "compose-overlay"
+            / _safe_path_component(self.project_name)
+            / ".tmpfs"
+            / _safe_path_component(service_name)
+            / f"{leaf}-{digest}"
+        )
+
+    def get_anonymous_volume_path(self, service_name, container_path):
+        """Host directory backing one service-level anonymous volume."""
+        digest = hashlib.sha1(
+            container_path.encode("utf-8")
+        ).hexdigest()[:8]
+        leaf = _safe_path_component(
+            container_path.strip("/").replace("/", "_") or "root"
+        )
+        return (
+            self.base
+            / "anonymous"
+            / _safe_path_component(service_name)
+            / f"{leaf}-{digest}"
+        )
+
+    def cleanup_anonymous_volumes(self, service_name):
+        """Remove the managed data for one service's anonymous volumes."""
+        service_dir = (
+            self.base / "anonymous" / _safe_path_component(service_name)
+        )
+        shutil.rmtree(service_dir, ignore_errors=True)
+        try:
+            service_dir.parent.rmdir()
+        except OSError:
+            pass
+
     def get_hosts_file(self):
         return self.network_dir / "hosts"
+
+    def get_resolv_conf_path(self, service_name):
+        return self.network_dir / f"{_safe_path_component(service_name)}.resolv.conf"
 
 
 # ---------------------------------------------------------------------------
@@ -698,6 +972,63 @@ class NetworkManager:
             return ["-v", f"{hosts_path}:/etc/hosts"]
         return []
 
+    def get_resolv_args(self, service_name):
+        """Generate a service resolv.conf and return its bind arguments."""
+        svc = self.config.services[service_name]
+        nameservers = svc.get("dns", [])
+        search = svc.get("dns_search", [])
+        options = svc.get("dns_opt", [])
+        if not (nameservers or search or options):
+            return []
+
+        host_nameservers, host_search, host_options = (
+            self._host_resolver_settings()
+        )
+        nameservers = nameservers or host_nameservers
+        search = search or host_search
+        options = options or host_options
+
+        path = self.state.get_resolv_conf_path(service_name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lines = [f"nameserver {item}" for item in nameservers]
+        if search:
+            lines.append(f"search {' '.join(search)}")
+        if options:
+            lines.append(f"options {' '.join(options)}")
+        path.write_text("\n".join(lines) + "\n")
+        log_info(f"Network: wrote resolver config for {service_name}")
+        return [
+            "-v",
+            f"{path}:/etc/resolv.conf",
+            "--novol=/etc/resolv.conf",
+        ]
+
+    @staticmethod
+    def _host_resolver_settings():
+        nameservers = []
+        search = []
+        options = []
+        try:
+            text = Path("/etc/resolv.conf").read_text(
+                encoding="utf-8", errors="replace"
+            )
+        except OSError:
+            return nameservers, search, options
+
+        for line in text.splitlines():
+            parts = line.split()
+            if not parts:
+                continue
+            if parts[0] == "nameserver" and len(parts) > 1:
+                nameservers.append(parts[1])
+            elif parts[0] == "search" and len(parts) > 1:
+                search = parts[1:]
+            elif parts[0] == "domain" and len(parts) > 1:
+                search = [parts[1]]
+            elif parts[0] == "options" and len(parts) > 1:
+                options = parts[1:]
+        return nameservers, search, options
+
 
 # ---------------------------------------------------------------------------
 # Volume management
@@ -744,9 +1075,23 @@ class VolumeManager:
         svc = self.config.services[service_name]
         args = []
         for vol in svc["volumes"]:
-            host = self.resolve_volume_path(vol["host"], service_name)
             container = vol["container"]
+            if vol["host"] is None:
+                host = str(
+                    self.state.get_anonymous_volume_path(
+                        service_name, container
+                    )
+                )
+            else:
+                host = self.resolve_volume_path(
+                    vol["host"], service_name
+                )
             if host:
+                if vol.get("mode") == "ro":
+                    log_warn(
+                        f"Service '{service_name}' volume {container}: read-only "
+                        "mounts are not supported by udocker; mounting it read-write"
+                    )
                 # Ensure host directory exists
                 host_path = Path(host)
                 if not host_path.exists():
@@ -754,6 +1099,144 @@ class VolumeManager:
                     log_debug(f"Created mount directory: {host}")
                 args.extend(["-v", f"{host}:{container}"])
         return args
+
+    def _tmpfs_entries(self, service_name):
+        """Return valid (container_path, options) service tmpfs entries."""
+        svc = self.config.services[service_name]
+        entries = []
+        for raw in svc.get("tmpfs", []):
+            spec = str(raw).strip()
+            if not spec:
+                continue
+            target, separator, options = spec.partition(":")
+            target = target.strip()
+            if not target.startswith("/") or target == "/":
+                log_warn(
+                    f"Service '{service_name}' tmpfs target {target!r} is "
+                    "invalid; skipping"
+                )
+                continue
+            entries.append(
+                (target, options.strip() if separator else "")
+            )
+        return entries
+
+    @staticmethod
+    def _ensure_tmpfs_dir(path):
+        """Create a tmpfs backing directory with tmpfs-like defaults."""
+        path.mkdir(parents=True, exist_ok=True)
+        try:
+            path.chmod(0o1777)
+        except OSError:
+            pass
+
+    @staticmethod
+    def _is_bind_source(source):
+        return isinstance(source, str) and source.startswith(("/", ".", "~"))
+
+    def populate_volumes(self, service_name, rootfs):
+        """Copy image contents into empty named or anonymous volumes."""
+        root = Path(rootfs)
+        if not root.is_dir():
+            return
+
+        svc = self.config.services[service_name]
+        for vol in svc["volumes"]:
+            if self._is_bind_source(vol["host"]):
+                continue
+
+            container_path = vol["container"]
+            if not isinstance(container_path, str) or container_path == "/":
+                continue
+
+            if vol["host"] is None:
+                host = str(
+                    self.state.get_anonymous_volume_path(
+                        service_name, container_path
+                    )
+                )
+            else:
+                host = self.resolve_volume_path(
+                    vol["host"], service_name
+                )
+            if not host:
+                continue
+
+            volume_path = Path(host)
+            try:
+                volume_path.mkdir(parents=True, exist_ok=True)
+                if any(volume_path.iterdir()):
+                    continue
+            except OSError as exc:
+                log_warn(
+                    f"Could not inspect volume {volume_path} for copy-up: {exc}"
+                )
+                continue
+
+            source = root / container_path.lstrip("/")
+            if not source.is_dir():
+                continue
+
+            log_info(
+                f"Copying image content into volume {volume_path} "
+                f"from {container_path}"
+            )
+            try:
+                shutil.copytree(
+                    source,
+                    volume_path,
+                    dirs_exist_ok=True,
+                    symlinks=True,
+                )
+            except (OSError, shutil.Error) as exc:
+                log_warn(
+                    f"Could not copy image content into volume "
+                    f"{volume_path}: {exc}"
+                )
+
+    def get_tmpfs_args(self, service_name):
+        """Bind service tmpfs entries to managed directories."""
+        args = []
+        for target, options in self._tmpfs_entries(service_name):
+            host = self.state.get_tmpfs_path(service_name, target)
+            self._ensure_tmpfs_dir(host)
+            if options:
+                log_warn(
+                    f"Service '{service_name}' tmpfs {target}: options "
+                    f"{options!r} are not enforced"
+                )
+            args.extend(["-v", f"{host}:{target}"])
+        return args
+
+    def reset_tmpfs(self, service_name):
+        """Clear a service's tmpfs directories before it starts."""
+        for target, _ in self._tmpfs_entries(service_name):
+            path = self.state.get_tmpfs_path(service_name, target)
+            if path.is_symlink() or path.is_file():
+                path.unlink(missing_ok=True)
+            else:
+                shutil.rmtree(path, ignore_errors=True)
+            self._ensure_tmpfs_dir(path)
+
+    def cleanup_tmpfs(self, service_name):
+        """Remove a service's managed tmpfs directories."""
+        service_dir = None
+        for target, _ in self._tmpfs_entries(service_name):
+            path = self.state.get_tmpfs_path(service_name, target)
+            service_dir = path.parent
+            if path.is_symlink() or path.is_file():
+                path.unlink(missing_ok=True)
+            else:
+                shutil.rmtree(path, ignore_errors=True)
+        if service_dir is not None:
+            try:
+                service_dir.rmdir()
+            except OSError:
+                pass
+            try:
+                service_dir.parent.rmdir()
+            except OSError:
+                pass
 
 
 # ---------------------------------------------------------------------------
@@ -769,6 +1252,11 @@ class ServiceManager:
         self.state = state
         self.network = network
         self.volumes = volumes
+        # Keep the Popen objects alive so subprocess does not reap them behind
+        # our back before we can capture their exit codes.
+        self.processes = {}
+        # Rotating log pumps, keyed by service name.
+        self.log_pumps = {}
 
     def pull(self, service_name, ignore_failures=False):
         """Pull a service image"""
@@ -789,6 +1277,31 @@ class ServiceManager:
             return False
         return True
 
+    def image_present(self, image):
+        """Return whether udocker already has this image locally."""
+        if not image:
+            return False
+        r = udocker("inspect", image, check=False, capture=True)
+        return r.returncode == 0
+
+    def ensure_image(self, service_name):
+        """Pull a missing service image before creating its container."""
+        svc = self.config.services[service_name]
+        image = svc["image"]
+        if not image:
+            log_error(f"Service '{service_name}' has no image")
+            return False
+        if self.image_present(image):
+            log_debug(f"Image already available: {image}")
+            return True
+        if svc.get("build"):
+            log_warn(
+                f"Image '{image}' for service '{service_name}' is not "
+                "available locally, and udocker cannot build it"
+            )
+            return False
+        return self.pull(service_name)
+
     def create(self, service_name, force=False):
         """Create a container"""
         svc = self.config.services[service_name]
@@ -804,6 +1317,9 @@ class ServiceManager:
         if r.returncode == 0 and force:
             log_info(f"Removing old container '{container_name}'")
             udocker("rm", "-f", container_name, check=False)
+
+        if not self.ensure_image(service_name):
+            return False
 
         log_info(f"Creating container: {container_name} <- {image}")
         r = udocker("create", f"--name={container_name}", image, check=False)
@@ -892,10 +1408,10 @@ class ServiceManager:
 
         # Warn about unsupported options that were parsed but cannot be enforced
         unsupported = []
-        for opt in ("shm_size", "privileged", "cap_add", "cap_drop", "dns",
-                    "dns_search", "labels", "init", "ulimits", "logging",
+        for opt in ("shm_size", "privileged", "cap_add", "cap_drop",
+                    "labels", "init",
                     "network_mode", "platform", "read_only", "runtime",
-                    "group_add", "tmpfs"):
+                    "group_add"):
             if svc.get(opt):
                 unsupported.append(opt)
         for opt in unsupported:
@@ -903,21 +1419,19 @@ class ServiceManager:
 
         # Environment variables
         for key, val in svc["environment"].items():
+            if val is None:
+                continue
             args.extend(["-e", f"{key}={val}"])
-
-        # env_file
-        for ef in svc["env_file"]:
-            ef_path = self.config.project_dir / ef
-            if ef_path.exists():
-                args.extend(["--env-file", str(ef_path)])
-            else:
-                log_warn(f"env_file not found: {ef}")
 
         # Volume mounts
         args.extend(self.volumes.get_run_args(service_name))
 
-        # Network (hosts file mount)
+        # Service-level tmpfs mounts
+        args.extend(self.volumes.get_tmpfs_args(service_name))
+
+        # Network (hosts and resolver files)
         args.extend(self.network.get_run_args())
+        args.extend(self.network.get_resolv_args(service_name))
 
         # Port mapping (Pn mode only)
         if EXEC_MODE.startswith("P"):
@@ -956,6 +1470,211 @@ class ServiceManager:
 
         return args
 
+    def _populate_volumes(self, service_name):
+        container_name = self.config.services[service_name]["container_name"]
+        result = udocker(
+            "inspect", "-p", container_name, check=False, capture=True
+        )
+        rootfs = (result.stdout or "").strip()
+        if result.returncode != 0 or not rootfs:
+            log_debug(
+                f"Could not inspect the rootfs for {container_name}; "
+                "skipping volume copy-up"
+            )
+            return
+        self.volumes.populate_volumes(service_name, rootfs)
+
+    def _ulimit_values(self, service_name):
+        svc = self.config.services[service_name]
+        raw = svc.get("ulimits")
+        if not isinstance(raw, dict):
+            return []
+
+        limits = []
+        for name, spec in raw.items():
+            resource_name = ULIMIT_RESOURCES.get(str(name))
+            resource_id = (
+                getattr(resource, resource_name)
+                if resource_name and hasattr(resource, resource_name)
+                else None
+            )
+            if resource_id is None:
+                log_warn(
+                    f"Service '{service_name}' ulimit {name!r} is not supported"
+                )
+                continue
+
+            if isinstance(spec, dict):
+                soft = self._limit_value(spec.get("soft"))
+                hard = self._limit_value(spec.get("hard"))
+                if soft is None:
+                    soft = hard
+                if hard is None:
+                    hard = soft
+            else:
+                soft = hard = self._limit_value(spec)
+
+            if soft is None and hard is None:
+                continue
+            limits.append((resource_id, soft, hard))
+        return limits
+
+    @staticmethod
+    def _limit_value(value):
+        if value is None or isinstance(value, bool):
+            return None
+        if isinstance(value, str):
+            text = value.strip().lower()
+            if text in ("unlimited", "infinity", "-1"):
+                return resource.RLIM_INFINITY
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+
+    def _preexec_fn(self, service_name, set_group=True):
+        limits = self._ulimit_values(service_name)
+
+        def apply_limits():
+            if set_group:
+                try:
+                    os.setpgrp()
+                except OSError:
+                    pass
+            for resource_id, soft, hard in limits:
+                try:
+                    resource.setrlimit(resource_id, (soft, hard))
+                except (OSError, ValueError) as exc:
+                    message = (
+                        f"compose-overlay: could not set ulimit for "
+                        f"{service_name}: {exc}\n"
+                    )
+                    try:
+                        os.write(2, message.encode("utf-8", "replace"))
+                    except OSError:
+                        pass
+
+        return apply_limits
+
+    def _rotation_settings(self, service_name):
+        """Return (max_bytes, backup_count) for a rotatable file log."""
+        logging = self.config.services[service_name].get("logging")
+        if not isinstance(logging, dict):
+            return None
+
+        driver = logging.get("driver")
+        if driver and driver not in ("json-file", "local"):
+            log_warn(
+                f"Service '{service_name}' logging driver '{driver}' is not "
+                "supported by udocker; text logs are written without rotation"
+            )
+            return None
+
+        options = logging.get("options") or {}
+        if not isinstance(options, dict):
+            log_warn(
+                f"Service '{service_name}' logging options must be a mapping; "
+                "log rotation disabled"
+            )
+            return None
+
+        max_size = options.get("max-size")
+        max_file = options.get("max-file")
+        if max_size is None:
+            if max_file is not None:
+                log_warn(
+                    f"Service '{service_name}' logging option max-file "
+                    "requires max-size; log rotation disabled"
+                )
+            return None
+
+        try:
+            max_bytes = parse_size(max_size)
+        except (TypeError, ValueError):
+            log_warn(
+                f"Service '{service_name}' logging max-size "
+                f"{max_size!r} is invalid; log rotation disabled"
+            )
+            return None
+        if max_bytes <= 0:
+            log_warn(
+                f"Service '{service_name}' logging max-size must be "
+                "positive; log rotation disabled"
+            )
+            return None
+
+        if max_file is None:
+            backup_count = 0
+        else:
+            try:
+                files = int(max_file)
+            except (TypeError, ValueError):
+                log_warn(
+                    f"Service '{service_name}' logging max-file "
+                    f"{max_file!r} is invalid; log rotation disabled"
+                )
+                return None
+            if files < 1:
+                log_warn(
+                    f"Service '{service_name}' logging max-file must be "
+                    "at least 1; log rotation disabled"
+                )
+                return None
+            backup_count = files - 1
+
+        return max_bytes, backup_count
+
+    def _start_log_pump(self, service_name, log_path, max_bytes, backup_count):
+        """Start the helper that writes service output with rotation."""
+        pump_path = Path(__file__).with_name("log_pump.py")
+        if not pump_path.is_file():
+            log_warn(
+                "log rotation helper is missing; writing logs without rotation"
+            )
+            return None
+        try:
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    str(pump_path),
+                    str(log_path),
+                    str(max_bytes),
+                    str(backup_count),
+                ],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except (OSError, TypeError) as exc:
+            log_warn(f"could not start log rotation helper: {exc}")
+            return None
+        self.log_pumps[service_name] = proc
+        return proc
+
+    def _stop_log_pump(self, service_name, timeout=0.25):
+        """Stop a log pump once the service has closed its output."""
+        proc = self.log_pumps.pop(service_name, None)
+        if proc is None:
+            return
+
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                return
+            time.sleep(0.02)
+        try:
+            proc.terminate()
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            proc.wait(timeout=0.25)
+        except (subprocess.TimeoutExpired, ChildProcessError, OSError):
+            try:
+                proc.kill()
+            except (ProcessLookupError, PermissionError):
+                pass
+
     def start(self, service_name, detach=True):
         """Start a service"""
         svc = self.config.services[service_name]
@@ -967,8 +1686,15 @@ class ServiceManager:
             log_info(f"Service '{service_name}' is already running (PID: {pid})")
             return True
 
+        # A previous run may have left a pump waiting on a closed pipe.
+        self._stop_log_pump(service_name)
+
+        # Service tmpfs mounts are ephemeral and start empty.
+        self.volumes.reset_tmpfs(service_name)
+
         # Build command
         run_args = self._build_run_args(service_name)
+        self._populate_volumes(service_name)
         cmd_parts = [UDOCKER_BIN, "run"] + run_args + [container_name]
         cmd_parts.extend(self._get_service_command(service_name))
 
@@ -977,19 +1703,69 @@ class ServiceManager:
 
         if detach:
             log_path = self.state.get_log_path(service_name)
-            log_file = open(log_path, "a")
-            log_file.write(f"\n{'='*60}\n")
-            log_file.write(f"=== {service_name} started at {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n")
-            log_file.write(f"{'='*60}\n")
-            log_file.flush()
-
-            proc = subprocess.Popen(
-                cmd_parts,
-                stdout=log_file,
-                stderr=subprocess.STDOUT,
-                preexec_fn=os.setpgrp,
+            header = (
+                f"\n{'='*60}\n"
+                f"=== {service_name} started at "
+                f"{time.strftime('%Y-%m-%d %H:%M:%S')} ===\n"
+                f"{'='*60}\n"
             )
-            log_file.close()  # Child inherited the fd; parent can close its copy
+
+            rotation = self._rotation_settings(service_name)
+            log_file = None
+            pump = None
+            if rotation is not None:
+                pump = self._start_log_pump(
+                    service_name, log_path, *rotation
+                )
+
+            if pump is not None and pump.stdin is not None:
+                try:
+                    output = pump.stdin
+                    output.write(header.encode("utf-8", "replace"))
+                    output.flush()
+                except (BrokenPipeError, OSError, ValueError):
+                    log_warn(
+                        f"log rotation helper for '{service_name}' exited; "
+                        "writing logs without rotation"
+                    )
+                    try:
+                        pump.stdin.close()
+                    except (BrokenPipeError, OSError):
+                        pass
+                    self.log_pumps.pop(service_name, None)
+                    pump = None
+
+            if pump is None:
+                log_file = open(log_path, "a")
+                log_file.write(header)
+                log_file.flush()
+                output = log_file
+
+            self.state.clear_last_exit_code(service_name)
+            try:
+                proc = subprocess.Popen(
+                    cmd_parts,
+                    stdout=output,
+                    stderr=subprocess.STDOUT,
+                    preexec_fn=self._preexec_fn(service_name),
+                )
+            except Exception:
+                if log_file is not None:
+                    log_file.close()
+                if pump is not None and pump.stdin is not None:
+                    try:
+                        pump.stdin.close()
+                    except (BrokenPipeError, OSError):
+                        pass
+                self._stop_log_pump(service_name)
+                raise
+
+            if log_file is not None:
+                log_file.close()  # Child inherited the fd; parent can close its copy
+            if pump is not None and pump.stdin is not None:
+                pump.stdin.close()  # Child keeps the write end open
+
+            self.processes[service_name] = proc
             self.state.save_pid(service_name, proc.pid)
             self.state.set_service_state(service_name, pid=proc.pid, status="running")
             log_info(f"  -> PID: {proc.pid}, log: {log_path}")
@@ -997,7 +1773,12 @@ class ServiceManager:
         else:
             # Foreground mode
             try:
-                r = subprocess.run(cmd_parts)
+                r = subprocess.run(
+                    cmd_parts,
+                    preexec_fn=self._preexec_fn(
+                        service_name, set_group=False
+                    ),
+                )
                 return r.returncode == 0
             except KeyboardInterrupt:
                 return False
@@ -1044,6 +1825,8 @@ class ServiceManager:
             pass
 
         self.state.clear_pid(service_name)
+        self.processes.pop(service_name, None)
+        self._stop_log_pump(service_name)
         self.state.set_service_state(service_name, pid=None, status="stopped")
         return True
 
@@ -1052,8 +1835,11 @@ class ServiceManager:
         svc = self.config.services[service_name]
         container_name = svc["container_name"]
         self.stop(service_name)
+        self._stop_log_pump(service_name)
         log_info(f"Removing container: {container_name}")
         udocker("rm", "-f", container_name, check=False)
+        self.volumes.cleanup_tmpfs(service_name)
+        self.state.cleanup_anonymous_volumes(service_name)
         self.state.remove_service_state(service_name)
 
     def is_running(self, service_name):
@@ -1326,7 +2112,12 @@ class UdockerCompose:
 
         for name in order:
             # Wait for dependency conditions before starting this service
-            self._wait_for_dependency_conditions(name)
+            if not no_deps:
+                try:
+                    self._wait_for_dependency_conditions(name)
+                except DependencyConditionError as exc:
+                    log_error(str(exc))
+                    sys.exit(1)
 
             # Pull image (if not available locally)
             svc = self.config.services[name]
@@ -1338,7 +2129,9 @@ class UdockerCompose:
 
             # Create container
             force = not no_recreate
-            self.svc_mgr.create(name, force=force)
+            if not self.svc_mgr.create(name, force=force):
+                log_error(f"Could not create the container for service '{name}'")
+                sys.exit(1)
 
             # Inject hosts into container (double assurance)
             self.network.inject_hosts_to_container(svc["container_name"])
@@ -1420,7 +2213,7 @@ class UdockerCompose:
                     self.svc_mgr.remove(state_name)
 
     def _wait_for_dependency_conditions(self, service_name):
-        """Wait for dependency conditions (service_healthy) before starting a service."""
+        """Wait for dependency conditions before starting a service."""
         for dep in self.config.get_depends_on(service_name):
             dep_name = dep["name"]
             condition = dep.get("condition", "service_started")
@@ -1428,11 +2221,42 @@ class UdockerCompose:
                 continue
             if condition == "service_healthy":
                 log_info(f"Waiting for {dep_name} to be healthy before starting {service_name}")
-                self.svc_mgr.check_health(dep_name)
+                if not self.svc_mgr.check_health(dep_name):
+                    raise HealthCheckError(
+                        f"service '{dep_name}' did not become healthy; "
+                        f"not starting '{service_name}'"
+                    )
             elif condition == "service_completed_successfully":
-                # We don't have a reliable way to track one-shot completion in daemon mode;
-                # log that we are ignoring it.
-                log_warn(f"depends_on condition 'service_completed_successfully' for '{dep_name}' is not supported")
+                log_info(f"Waiting for {dep_name} to complete before starting {service_name}")
+                self._wait_for_successful_completion(dep_name, service_name)
+            else:
+                log_warn(
+                    f"depends_on condition '{condition}' for '{dep_name}' is not supported"
+                )
+
+    def _wait_for_successful_completion(self, dep_name, service_name):
+        """Block until a dependency exits, and require exit status zero."""
+        last_notice = time.monotonic()
+        while self.state.get_pid(dep_name) is not None:
+            if time.monotonic() - last_notice >= 5:
+                log_info(f"Still waiting for {dep_name} to complete")
+                last_notice = time.monotonic()
+            time.sleep(0.1)
+
+        state = self.state.get_service_state(dep_name)
+        if "last_exit_code" not in state:
+            raise DependencyConditionError(
+                f"could not determine the exit status of '{dep_name}'; "
+                f"not starting '{service_name}'"
+            )
+
+        exit_code = state["last_exit_code"]
+        if exit_code != 0:
+            raise DependencyConditionError(
+                f"service '{dep_name}' exited with code {exit_code}; "
+                f"not starting '{service_name}'"
+            )
+        log_info(f"Service '{dep_name}' completed successfully")
 
     def _wait_for_services(self, services, abort_on_container_exit=False, exit_code_from=None):
         """Wait in foreground while services run. Returns exit code if requested."""
@@ -1455,6 +2279,7 @@ class UdockerCompose:
 
     def cmd_down(self, remove_volumes=False, services=None, stop_daemon=True, remove_images=False):
         """Stop and remove all services"""
+        self.state.init()
         if stop_daemon:
             daemon_pid = self.state.get_compose_pid()
             if daemon_pid:
@@ -1533,6 +2358,34 @@ class UdockerCompose:
         if failed and not ignore_failures:
             sys.exit(1)
 
+    def _log_history_paths(self, service_name):
+        """Return rotated log files oldest first, then the current file."""
+        current = self.state.get_log_path(service_name)
+        rotated = []
+        try:
+            candidates = current.parent.glob(f"{current.name}.*")
+        except OSError:
+            candidates = []
+        for candidate in candidates:
+            suffix = candidate.name[len(current.name) + 1 :]
+            if suffix.isdigit():
+                rotated.append((int(suffix), candidate))
+        rotated.sort()
+        return [path for _, path in rotated] + [current]
+
+    def _read_log_history(self, service_name, tail):
+        lines = []
+        for path in self._log_history_paths(service_name):
+            try:
+                lines.extend(
+                    path.read_text(errors="replace").splitlines()
+                )
+            except OSError:
+                continue
+        if tail is not None and tail > 0:
+            return lines[-tail:]
+        return lines
+
     def cmd_logs(self, services=None, follow=False, tail=50, timestamps=False):
         """View logs"""
         self.state.init()
@@ -1545,7 +2398,7 @@ class UdockerCompose:
             return line
 
         if follow:
-            # Follow multiple log files with tail -f (tail itself handles prefixes)
+            # -F follows the path across rotation instead of the old inode.
             log_files = []
             for name in names:
                 log_path = self.state.get_log_path(name)
@@ -1554,7 +2407,7 @@ class UdockerCompose:
             if not log_files:
                 log_warn("No log files found")
                 return
-            cmd = ["tail", "-f", "-n", str(tail)] + log_files
+            cmd = ["tail", "-F", "-n", str(tail)] + log_files
             try:
                 subprocess.run(cmd)
             except KeyboardInterrupt:
@@ -1564,8 +2417,8 @@ class UdockerCompose:
                 log_path = self.state.get_log_path(name)
                 if log_path.exists():
                     print(f"\033[36m=== {name} ===\033[0m")
-                    lines = log_path.read_text().splitlines()
-                    for line in lines[-tail:]:
+                    lines = self._read_log_history(name, tail)
+                    for line in lines:
                         print(format_line(name, line))
                     print()
                 else:
@@ -1622,7 +2475,12 @@ class UdockerCompose:
 
         cmd_parts = [UDOCKER_BIN, "run"] + run_args + [container_name] + command
         log_debug(f"exec: {' '.join(cmd_parts)}")
-        r = subprocess.run(cmd_parts)
+        r = subprocess.run(
+            cmd_parts,
+            preexec_fn=self.svc_mgr._preexec_fn(
+                service_name, set_group=False
+            ),
+        )
         return r.returncode
 
     def cmd_run(self, service_name, command, rm=False):
@@ -1652,7 +2510,12 @@ class UdockerCompose:
         cmd_parts.extend(command)
 
         try:
-            r = subprocess.run(cmd_parts)
+            r = subprocess.run(
+                cmd_parts,
+                preexec_fn=self.svc_mgr._preexec_fn(
+                    service_name, set_group=False
+                ),
+            )
             return r.returncode
         finally:
             if rm:
@@ -1798,6 +2661,8 @@ class UdockerCompose:
             log_info(f"Removing container: {container_name}")
             rm_args = ["-f", container_name] if force else [container_name]
             udocker("rm", *rm_args, check=False)
+            self.volumes.cleanup_tmpfs(name)
+            self.state.cleanup_anonymous_volumes(name)
             self.state.remove_service_state(name)
         if volumes:
             log_info("Removing named volumes...")
@@ -1818,7 +2683,9 @@ class UdockerCompose:
             if svc["build"] and not svc["image"]:
                 log_warn(f"Service '{name}' uses build directive without image — skipping")
                 continue
-            self.svc_mgr.create(name, force=False)
+            if not self.svc_mgr.create(name, force=False):
+                log_error(f"Could not create the container for service '{name}'")
+                continue
             self.network.inject_hosts_to_container(svc["container_name"])
             self.state.set_service_state(name, status="created")
             log_info(f"Created container: {svc['container_name']}")

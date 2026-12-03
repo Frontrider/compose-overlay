@@ -1,0 +1,14 @@
+services:
+  base:
+    image: busybox
+    logging:
+      options:
+        max-size: 10m
+        labels: base
+
+  app:
+    extends: base
+    logging:
+      driver: json-file
+      options:
+        max-file: "3"

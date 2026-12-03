@@ -7,7 +7,14 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any, Optional, Sequence, Union
+
+from .compose_model import (
+    ComposeModelError,
+    load_compose_files,
+    load_yaml,
+    merge_documents,
+)
 
 #: Compose files are looked for in the same order as the compose CLI itself.
 COMPOSE_FILENAMES = (
@@ -36,43 +43,56 @@ class Project:
     project_name: Optional[str] = None
     env_file: Optional[Path] = None
     included_files: tuple[Path, ...] = ()
+    compose_files: tuple[Path, ...] = ()
+    expanded: bool = False
+
+    def __post_init__(self):
+        if not self.compose_files:
+            object.__setattr__(self, "compose_files", (self.compose_file,))
 
 
 def resolve_project(
     path: Optional[PathLike] = None,
     *,
     compose_file: Optional[PathLike] = None,
+    compose_files: Optional[Sequence[PathLike]] = None,
     project_name: Optional[str] = None,
     env_file: Optional[PathLike] = None,
 ) -> Project:
-    """Work out which folder and compose file ``path`` refers to.
+    """Work out which folder and compose files ``path`` refers to.
 
     ``path`` defaults to the current folder. It may also point straight at a
     compose file, in which case its parent folder is the project directory.
     """
 
+    if compose_file is not None and compose_files is not None:
+        raise ProjectError(
+            "pass either --file once or --file multiple times, not both"
+        )
+
     base = Path(path).expanduser() if path is not None else Path.cwd()
 
     if base.is_file():
-        if compose_file is not None:
+        if compose_file is not None or compose_files is not None:
             raise ProjectError(
                 f"{base} is already a compose file; do not pass --file as well"
             )
-        compose = _absolute(base)
-        directory = compose.parent
+        files = (_absolute(base),)
+        directory = files[0].parent
     else:
         directory = _absolute(base)
         if not directory.exists():
             raise ProjectError(f"target folder does not exist: {directory}")
         if not directory.is_dir():
             raise ProjectError(f"target is not a folder: {directory}")
-        compose = _find_compose_file(directory, compose_file)
+        files = _find_compose_files(directory, compose_file, compose_files)
 
     return Project(
         directory=directory,
-        compose_file=compose,
+        compose_file=files[0],
         project_name=_validate_project_name(project_name),
         env_file=_resolve_env_file(directory, env_file),
+        compose_files=files,
     )
 
 
@@ -89,12 +109,70 @@ def _find_compose_file(directory: Path, explicit: Optional[PathLike]) -> Path:
         if not candidate.is_file():
             raise ProjectError(f"compose file not found: {candidate}")
         return candidate
+    return _find_default_compose_file(directory)
 
+
+def _find_default_compose_file(directory: Path) -> Path:
     for name in COMPOSE_FILENAMES:
         candidate = directory / name
         if candidate.is_file():
             return candidate
+    return _missing_compose_file(directory)
 
+
+def _find_compose_files(
+    directory: Path,
+    compose_file: Optional[PathLike],
+    compose_files: Optional[Sequence[PathLike]],
+) -> tuple[Path, ...]:
+    if compose_files is not None:
+        return _resolve_compose_files(directory, compose_files)
+    if compose_file is not None:
+        return _resolve_compose_files(directory, [compose_file])
+
+    configured = os.environ.get("COMPOSE_FILE")
+    if configured:
+        return _resolve_compose_files(
+            directory,
+            [
+                item
+                for item in configured.split(os.pathsep)
+                if item.strip()
+            ],
+        )
+
+    main = _find_default_compose_file(directory)
+    for name in (
+        "compose.override.yaml",
+        "compose.override.yml",
+        "docker-compose.override.yaml",
+        "docker-compose.override.yml",
+    ):
+        candidate = directory / name
+        if candidate.is_file():
+            return (main, candidate)
+    return (main,)
+
+
+def _resolve_compose_files(
+    directory: Path, values: Sequence[PathLike]
+) -> tuple[Path, ...]:
+    if not values:
+        raise ProjectError("--file needs at least one compose file")
+    files = []
+    for value in values:
+        if os.fspath(value) == "-":
+            raise ProjectError(
+                "compose files from stdin are not supported"
+            )
+        candidate = _within(directory, value)
+        if not candidate.is_file():
+            raise ProjectError(f"compose file not found: {candidate}")
+        files.append(candidate)
+    return tuple(files)
+
+
+def _missing_compose_file(directory: Path) -> Path:
     looked_for = ", ".join(COMPOSE_FILENAMES)
     raise ProjectError(
         f"no compose file found in {directory} (looked for: {looked_for}); "
@@ -142,43 +220,48 @@ def expand_includes(project: Project) -> Project:
     """Resolve top-level ``include:`` entries into extra compose files.
 
     udocker-compose has no native ``include`` support, but it does merge
-    multiple ``-f`` files. compose-overlay collects the included files and passes
-    them as extra ``-f`` arguments. The returned project lists them before the
-    main file, dependency first, so the main file wins on conflicts.
+    multiple ``-f`` files. Each base file is preceded by its includes,
+    dependencies first, so the including file wins on conflicts.
     """
 
-    included = _collect_includes(project.compose_file, (), set())
-    if not included:
+    if project.expanded:
         return project
-    return replace(project, included_files=included)
+
+    expanded: list[Path] = []
+    included: list[Path] = []
+    for compose_file in project.compose_files:
+        includes = _collect_includes(compose_file, (), set())
+        expanded.extend(includes)
+        included.extend(includes)
+        expanded.append(compose_file)
+    return replace(
+        project,
+        compose_files=tuple(expanded),
+        included_files=tuple(included),
+        expanded=True,
+    )
 
 
 def merge_compose_documents(
     base: Mapping[str, Any], override: Mapping[str, Any]
 ) -> dict[str, Any]:
-    """Deep-merge two compose documents; ``override`` wins on conflicts.
+    """Deep-merge two compose documents; ``override`` wins on conflicts."""
 
-    Lists are concatenated, matching how udocker-compose merges ``-f`` files.
-    """
-
-    result = dict(base)
-    for key, value in override.items():
-        current = result.get(key)
-        if isinstance(current, Mapping) and isinstance(value, Mapping):
-            result[key] = merge_compose_documents(current, value)
-        elif isinstance(current, list) and isinstance(value, list):
-            result[key] = [*current, *value]
-        else:
-            result[key] = value
-    return result
+    return merge_documents(base, override)
 
 
 def load_compose_document(project: Project) -> dict[str, Any]:
-    """Load and merge the project's compose file and its includes."""
+    """Load, interpolate and merge the project's compose files and includes."""
 
-    document: dict[str, Any] = {}
-    for path in (*project.included_files, project.compose_file):
-        document = merge_compose_documents(document, _load_compose_yaml(path))
+    project = expand_includes(project)
+    try:
+        document, _ = load_compose_files(
+            project.compose_files,
+            project.directory,
+            env_files=(project.env_file,) if project.env_file else (),
+        )
+    except ComposeModelError as exc:
+        raise ProjectError(str(exc)) from exc
     return document
 
 
@@ -273,35 +356,7 @@ def _resolve_include_path(candidate: Path, compose_file: Path) -> list[Path]:
 
 
 def _load_compose_yaml(path: Path) -> dict[str, Any]:
-    yaml = _yaml()
     try:
-        with path.open("r", encoding="utf-8") as handle:
-            document = yaml.safe_load(handle)
-    except OSError as exc:
-        raise ProjectError(
-            f"cannot read {path}: {exc}; check that the file is readable"
-        ) from exc
-    except yaml.YAMLError as exc:
-        raise ProjectError(
-            f"cannot parse {path}: {exc}; fix the compose YAML"
-        ) from exc
-
-    if document is None:
-        return {}
-    if not isinstance(document, dict):
-        raise ProjectError(
-            f"{path} does not contain a compose mapping; make sure it is a "
-            "compose YAML file"
-        )
-    return document
-
-
-def _yaml():
-    try:
-        import yaml
-    except ImportError as exc:  # pragma: no cover - declared dependency
-        raise ProjectError(
-            "PyYAML is required to read compose include entries; install it "
-            "with: pip install pyyaml"
-        ) from exc
-    return yaml
+        return load_yaml(path)
+    except ComposeModelError as exc:
+        raise ProjectError(str(exc)) from exc

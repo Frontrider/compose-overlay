@@ -1,0 +1,7 @@
+services:
+  app:
+    extends:
+      file: base.yaml
+      service: base
+    environment:
+      FROM_FILE: app

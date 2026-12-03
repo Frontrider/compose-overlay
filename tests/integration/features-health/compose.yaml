@@ -1,0 +1,18 @@
+services:
+  health_source:
+    image: busybox:latest
+    command: ["sh", "-c", "sleep 60"]
+    healthcheck:
+      test: ["CMD", "true"]
+      interval: 1s
+      timeout: 1s
+      retries: 1
+
+  health_dep:
+    image: busybox:latest
+    depends_on:
+      health_source:
+        condition: service_healthy
+    volumes:
+      - ./out:/out
+    command: ["sh", "-c", "echo health > /out/health_dep"]

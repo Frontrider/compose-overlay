@@ -10,6 +10,7 @@ from app_manager.stats import (
     collect_containers,
     collect_machine_usage,
 )
+from compose_files import compose_text
 from steps import step
 
 
@@ -275,7 +276,7 @@ def test_machine_usage_empty_when_proc_is_unavailable(monkeypatch):
 
 def test_cpu_percent_is_calculated_from_samples():
     step("calculate CPU use from two counter samples")
-    percent = stats_module._cpu_percent((100, 200), (120, 220))
+    percent = stats_module._cpu_percent((100, 200), (100, 220))
 
     step("check the busy share is 100 percent")
     assert percent == 100.0
@@ -321,3 +322,27 @@ def test_machine_usage_and_container_stats_are_separate():
     assert "cpu_percent" not in container.to_dict()
     assert "memory_total_bytes" not in container.to_dict()
     assert "containers" not in container.to_dict()
+
+
+def test_fixture_two_services_lists_every_service(tmp_path):
+    step("load the two-service compose fixture")
+    project = write_project(tmp_path, compose_text("stats/two_services"))
+    backend = ComposeBackend(("udocker-compose",), kind="udocker-compose")
+
+    step("list the stack from the fixture")
+    report = collect_containers(project, backend)
+
+    step("check both fixture services are listed")
+    assert [row.service for row in report.containers] == ["web", "db"]
+
+
+def test_fixture_one_service_is_listed(tmp_path):
+    step("load the one-service compose fixture")
+    project = write_project(tmp_path, compose_text("stats/one_service"))
+    backend = ComposeBackend(("udocker-compose",), kind="udocker-compose")
+
+    step("list the stack from the fixture")
+    report = collect_containers(project, backend)
+
+    step("check the fixture service is listed")
+    assert [row.service for row in report.containers] == ["web"]

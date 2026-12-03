@@ -1,0 +1,7 @@
+services:
+  db:
+    image: postgres
+volumes:
+  shared:
+    external:
+      name: actual

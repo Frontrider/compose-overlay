@@ -1,0 +1,5 @@
+services:
+  app:
+    extends:
+      file: common/base.yaml
+      service: base

@@ -1,0 +1,6 @@
+services:
+  app:
+    image: app
+    labels:
+      caddy: blog.example.com
+      caddy.reverse_proxy: "{{upstreams}}"

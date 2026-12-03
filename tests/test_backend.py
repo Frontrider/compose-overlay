@@ -20,6 +20,7 @@ from app_manager.backends import docker as docker_backend
 from app_manager.backends import resolve_backend
 from app_manager.backends import udocker as udocker_backend
 from app_manager.project import Project
+from compose_files import compose_text
 from steps import step
 
 
@@ -63,12 +64,19 @@ def test_global_args_include_name_and_env_file(tmp_path, project):
     assert args[-4:] == ["--project-name", "demo", "--env-file", str(env)]
 
 
-def test_global_args_put_included_files_first(tmp_path, project):
+def test_global_args_put_expanded_files_in_order(tmp_path, project):
     step("create a project with one included compose file")
     base = tmp_path / "base.yml"
 
     step("build the compose global arguments")
-    args = compose_global_args(replace(project, included_files=(base,)))
+    args = compose_global_args(
+        replace(
+            project,
+            included_files=(base,),
+            compose_files=(base, project.compose_file),
+            expanded=True,
+        )
+    )
 
     step("check that the included file comes first")
     assert args[:4] == [
@@ -471,3 +479,21 @@ def test_runner_verbose_prints_command(project, monkeypatch, capsys):
 
     step("check the command echoed to stderr")
     assert capsys.readouterr().err.startswith("+ docker compose ")
+
+
+def test_fixture_project_global_args(tmp_path):
+    step("load the empty compose fixture")
+    compose = tmp_path / "compose.yaml"
+    compose.write_text(compose_text("backend/empty"), encoding="utf-8")
+    project = Project(directory=tmp_path, compose_file=compose)
+
+    step("build the compose global arguments from the fixture")
+    args = compose_global_args(project)
+
+    step("check the fixture compose file is passed")
+    assert args == [
+        "-f",
+        str(compose),
+        "--project-directory",
+        str(tmp_path),
+    ]

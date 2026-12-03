@@ -1,0 +1,9 @@
+services:
+  app:
+    image: app
+    ports:
+      - "8080:80"
+      - "8443:443"
+    labels:
+      caddy: blog.example.com
+      caddy.reverse_proxy: "{{upstreams}}"

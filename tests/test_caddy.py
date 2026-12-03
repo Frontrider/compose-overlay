@@ -7,6 +7,7 @@ from app_manager.caddy import (
     remove_caddy_config,
 )
 from app_manager.project import Project
+from compose_files import compose_text, stage_project
 from steps import step
 
 
@@ -324,3 +325,94 @@ def test_remove_leaves_foreign_config(tmp_path):
     step("check the file was left in place with a warning")
     assert target.exists()
     assert any("not written by compose-overlay" in warning for warning in warnings)
+
+
+@pytest.mark.parametrize(
+    ("name", "sites", "warnings", "contains"),
+    (
+        ("caddy/basic_site", ("blog.example.com",), (), ()),
+        (
+            "caddy/published_port",
+            ("blog.example.com",),
+            (),
+            ("reverse_proxy 127.0.0.1:8080",),
+        ),
+        (
+            "caddy/all_ports",
+            ("blog.example.com",),
+            (),
+            ("127.0.0.1:8080", "127.0.0.1:8443"),
+        ),
+        (
+            "caddy/multiple_indexed_sites",
+            ("blog.example.com", "api.example.com"),
+            (),
+            ("reverse_proxy 127.0.0.1:9000",),
+        ),
+        ("caddy/list_labels", ("blog.example.com",), (), ()),
+        ("caddy/directive_without_site", (), ("need a site address",), ()),
+        (
+            "caddy/last_directive_wins",
+            ("blog.example.com",),
+            (),
+            ("127.0.0.1:9001",),
+        ),
+        ("caddy/no_labels", (), (), ("No caddy labels found",)),
+    ),
+)
+def test_caddy_compose_fixtures(
+    tmp_path, name, sites, warnings, contains
+):
+    step(f"load the caddy fixture {name}")
+    project = write_project(tmp_path, compose_text(name))
+    target = tmp_path / "blog.caddy"
+
+    step("generate the caddy config from the fixture")
+    plan = prepare_caddy_config(project, target)
+
+    step("check the fixture sites, warnings and generated content")
+    assert plan.sites == sites
+    for warning in warnings:
+        assert any(warning in item for item in plan.warnings)
+    text = target.read_text(encoding="utf-8")
+    for expected in contains:
+        assert expected in text
+
+
+def test_caddy_fixture_missing_ports_errors(tmp_path):
+    step("load the caddy fixture that uses upstreams without ports")
+    project = write_project(tmp_path, compose_text("caddy/missing_ports"))
+
+    step("check that generation reports the missing ports")
+    with pytest.raises(CaddyError, match="publishes no ports"):
+        prepare_caddy_config(project, tmp_path / "blog.caddy")
+
+
+def test_basic_site_from_fixture(tmp_path):
+    step("load a compose fixture with one caddy site")
+    project = write_project(tmp_path, compose_text("caddy/basic_site"))
+    target = tmp_path / "blog.caddy"
+
+    step("generate the caddy config from the fixture")
+    plan = prepare_caddy_config(project, target)
+
+    step("check the fixture produced the expected site")
+    assert plan.sites == ("blog.example.com",)
+
+
+def test_include_fixture_stages_main_and_base(tmp_path):
+    step("stage a compose fixture with an included base file")
+    stage_project("caddy/include", tmp_path)
+    project = Project(
+        directory=tmp_path,
+        compose_file=tmp_path / "compose.yaml",
+        project_name="demo",
+    )
+    target = tmp_path / "blog.caddy"
+
+    step("generate the caddy config from the staged include fixture")
+    plan = prepare_caddy_config(project, target)
+
+    step("check the staged include produced the expected site")
+    assert plan.sites == ("blog.example.com",)
+    assert "reverse_proxy 127.0.0.1:9000" in target.read_text(encoding="utf-8")

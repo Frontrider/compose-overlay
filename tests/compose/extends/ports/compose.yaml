@@ -1,0 +1,12 @@
+services:
+  base:
+    image: busybox
+    ports:
+      - "8080:80"
+      - "8443:443"
+
+  app:
+    extends: base
+    ports:
+      - "8443:443"
+      - "9000:90"

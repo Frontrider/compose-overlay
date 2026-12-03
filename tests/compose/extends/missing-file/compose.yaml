@@ -1,0 +1,5 @@
+services:
+  app:
+    extends:
+      file: missing.yaml
+      service: base

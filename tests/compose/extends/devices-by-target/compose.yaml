@@ -1,0 +1,12 @@
+services:
+  base:
+    image: busybox
+    devices:
+      - "/dev/a:/dev/x:rwm"
+      - "/dev/c:/dev/z:rwm"
+
+  app:
+    extends: base
+    devices:
+      - "/dev/b:/dev/x:r"
+      - "/dev/d:/dev/w:rwm"

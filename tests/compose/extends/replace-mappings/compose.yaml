@@ -1,0 +1,32 @@
+# The name is historical: Docker Compose merges depends_on and networks by
+# name, so this fixture verifies that combined behavior.
+services:
+  db:
+    image: busybox
+
+  cache:
+    image: busybox
+
+  base:
+    image: busybox
+    depends_on:
+      db:
+        condition: service_started
+    networks:
+      default:
+        aliases:
+          - base-alias
+
+  app:
+    extends: base
+    depends_on:
+      cache:
+        condition: service_healthy
+    networks:
+      frontend:
+        aliases:
+          - app-alias
+
+networks:
+  default:
+  frontend:

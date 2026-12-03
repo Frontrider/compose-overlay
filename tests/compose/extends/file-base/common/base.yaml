@@ -1,0 +1,6 @@
+services:
+  base:
+    image: busybox
+    extends:
+      file: nested.yaml
+      service: nested

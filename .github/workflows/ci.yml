@@ -17,11 +17,26 @@ jobs:
       - name: Install
         run: pip install -e '.[dev]'
       - name: Regular tests
-        run: pytest -m "not integration"
+        run: pytest -n auto --dist loadfile -m "not integration"
 
   udocker:
     needs: tests
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: whoami
+            path: tests/test_integration_udocker.py
+          - name: features
+            path: tests/test_integration_features.py
+          - name: all-features
+            path: tests/test_integration_all_features.py
+          - name: multi-file
+            path: tests/test_integration_multi_file.py
+          - name: runtime-parity
+            path: tests/test_integration_runtime_parity.py
+    name: udocker (${{ matrix.name }})
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -30,10 +45,9 @@ jobs:
       - name: Install package and udocker
         run: |
           pip install -e '.[dev]'
-          pip install udocker
           udocker install
-      - name: Integration tests on the runner
-        run: pytest tests/test_integration_udocker.py
+      - name: Integration tests
+        run: pytest "${{ matrix.path }}"
 
   wheel:
     runs-on: ubuntu-latest

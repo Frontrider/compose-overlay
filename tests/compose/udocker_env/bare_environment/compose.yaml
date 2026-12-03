@@ -1,0 +1,6 @@
+services:
+  app:
+    image: busybox
+    env_file: ./a.env
+    environment:
+      - FROM_HOST

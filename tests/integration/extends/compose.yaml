@@ -1,0 +1,37 @@
+services:
+  from_file:
+    extends:
+      file: common/base.yaml
+      service: base
+    volumes:
+      - ./out:/out
+    command:
+      - sh
+      - -c
+      - >-
+        test -n "$$FROM_BASE_ENV";
+        echo "$$FROM_BASE_ENV" > /data/probe;
+        cat /data/probe > /out/extends_file
+
+  recursive_base:
+    image: busybox:latest
+    environment:
+      LAYER: base
+    command: ["true"]
+
+  recursive_middle:
+    extends: recursive_base
+    environment:
+      MIDDLE: middle
+
+  recursive_top:
+    extends: recursive_middle
+    volumes:
+      - ./out:/out
+    command:
+      - sh
+      - -c
+      - >-
+        test "$$LAYER" = base;
+        test "$$MIDDLE" = middle;
+        echo recursive > /out/extends_recursive

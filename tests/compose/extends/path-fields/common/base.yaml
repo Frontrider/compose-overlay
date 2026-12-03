@@ -1,0 +1,12 @@
+services:
+  base:
+    image: busybox
+    build:
+      context: .
+      additional_contexts:
+        shared: ./shared
+    develop:
+      watch:
+        - action: sync
+          path: ./src
+          target: /app

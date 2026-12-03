@@ -8,6 +8,7 @@ from app_manager.project import (
     expand_includes,
     resolve_project,
 )
+from compose_files import compose_text, stage_project
 from steps import step
 
 
@@ -54,6 +55,22 @@ def test_prefers_compose_yaml_over_docker_compose(tmp_path):
 
     step("check that compose.yaml is preferred")
     assert project.compose_file == preferred.resolve()
+
+
+def test_default_override_file_is_included(tmp_path):
+    step("create a base file and a compose override")
+    main = write_compose(tmp_path)
+    override = write_compose(tmp_path, "compose.override.yaml")
+
+    step("resolve the project folder")
+    project = resolve_project(tmp_path)
+
+    step("check both files are part of the project")
+    assert project.compose_file == main.resolve()
+    assert project.compose_files == (
+        main.resolve(),
+        override.resolve(),
+    )
 
 
 def test_falls_back_to_docker_compose_yml(tmp_path):
@@ -281,5 +298,89 @@ def test_unsupported_include_option_is_rejected(tmp_path):
     )
 
     step("check that the unsupported include option is reported")
+    with pytest.raises(ProjectError, match="not supported"):
+        expand_includes(resolve_project(main))
+
+
+def test_fixture_empty_compose_is_resolved(tmp_path):
+    step("load the empty compose fixture")
+    compose = tmp_path / "compose.yaml"
+    compose.write_text(compose_text("project/empty"), encoding="utf-8")
+
+    step("resolve the project from the fixture file")
+    project = resolve_project(compose)
+
+    step("check the fixture file is the project compose file")
+    assert project.compose_file == compose.resolve()
+    assert project.directory == tmp_path.resolve()
+
+
+def test_fixture_include_files_are_expanded(tmp_path):
+    step("stage the include fixture")
+    stage_project("project/include_base", tmp_path)
+    base = tmp_path / "base.yml"
+    main = tmp_path / "compose.yaml"
+
+    step("resolve and expand the fixture includes")
+    project = expand_includes(resolve_project(main))
+
+    step("check the fixture base file is listed as included")
+    assert project.included_files == (base.resolve(),)
+
+
+def test_fixture_nested_includes_come_before_their_parent(tmp_path):
+    step("stage the nested include fixture")
+    stage_project("project/nested_includes", tmp_path)
+    deep = tmp_path / "deep.yml"
+    middle = tmp_path / "middle.yml"
+    main = tmp_path / "compose.yaml"
+
+    step("expand the fixture includes")
+    project = expand_includes(resolve_project(main))
+
+    step("check the fixture dependencies come before their parent")
+    assert project.included_files == (deep.resolve(), middle.resolve())
+
+
+def test_fixture_mapping_include_with_path_list(tmp_path):
+    step("stage the mapped include fixture")
+    stage_project("project/include_path_list", tmp_path)
+    one = tmp_path / "one.yml"
+    two = tmp_path / "two.yml"
+    main = tmp_path / "compose.yaml"
+
+    step("expand the fixture includes")
+    project = expand_includes(resolve_project(main))
+
+    step("check both fixture paths are listed in order")
+    assert project.included_files == (one.resolve(), two.resolve())
+
+
+def test_fixture_include_cycle_is_rejected(tmp_path):
+    step("stage the include cycle fixture")
+    stage_project("project/include_cycle", tmp_path)
+    first = tmp_path / "first.yml"
+
+    step("check the fixture cycle is reported")
+    with pytest.raises(ProjectError, match="include cycle"):
+        expand_includes(resolve_project(first))
+
+
+def test_fixture_missing_include_is_rejected(tmp_path):
+    step("stage the missing include fixture")
+    stage_project("project/missing_include", tmp_path)
+    main = tmp_path / "compose.yaml"
+
+    step("check the fixture missing include is reported")
+    with pytest.raises(ProjectError, match="included compose file not found"):
+        expand_includes(resolve_project(main))
+
+
+def test_fixture_unsupported_include_option_is_rejected(tmp_path):
+    step("stage the unsupported include fixture")
+    stage_project("project/unsupported_include", tmp_path)
+    main = tmp_path / "compose.yaml"
+
+    step("check the fixture unsupported option is reported")
     with pytest.raises(ProjectError, match="not supported"):
         expand_includes(resolve_project(main))

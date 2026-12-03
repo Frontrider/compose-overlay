@@ -1,0 +1,17 @@
+services:
+  base:
+    image: busybox
+    environment:
+      BASE: base
+      OVERRIDE: base
+    cap_add:
+      - NET_ADMIN
+    command: ["sh", "-c", "echo base"]
+
+  app:
+    extends: base
+    environment:
+      OVERRIDE: app
+    cap_add:
+      - SYS_TIME
+    command: ["sh", "-c", "echo app"]

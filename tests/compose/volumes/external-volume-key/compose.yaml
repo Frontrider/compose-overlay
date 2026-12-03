@@ -1,0 +1,6 @@
+services:
+  db:
+    image: postgres
+volumes:
+  shared:
+    external: true

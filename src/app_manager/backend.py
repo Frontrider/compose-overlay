@@ -60,7 +60,7 @@ def compose_global_args(project: Project) -> list[str]:
     """Options that belong before the compose subcommand."""
 
     args: list[str] = []
-    for compose_file in (*project.included_files, project.compose_file):
+    for compose_file in project.compose_files:
         args.extend(["-f", str(compose_file)])
     args.extend(["--project-directory", str(project.directory)])
     if project.project_name:

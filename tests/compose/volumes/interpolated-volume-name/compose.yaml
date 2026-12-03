@@ -1,0 +1,6 @@
+services:
+  db:
+    image: postgres
+volumes:
+  db_data:
+    name: ${DB_VOLUME}

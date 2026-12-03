@@ -1,0 +1,12 @@
+services:
+  base:
+    image: busybox
+    healthcheck:
+      test: ["CMD", "true"]
+      interval: 10s
+      retries: 3
+
+  app:
+    extends: base
+    healthcheck:
+      interval: 5s

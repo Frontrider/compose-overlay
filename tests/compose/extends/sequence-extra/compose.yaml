@@ -1,0 +1,29 @@
+services:
+  base:
+    image: busybox
+    cap_drop:
+      - NET_RAW
+      - SYS_ADMIN
+    device_cgroup_rules:
+      - "c 1:3 rm"
+    expose:
+      - "80"
+      - "443"
+    external_links:
+      - "db:base-db"
+    security_opt:
+      - "label=role:base"
+
+  app:
+    extends: base
+    cap_drop:
+      - SYS_ADMIN
+      - SYS_PTRACE
+    device_cgroup_rules:
+      - "c 1:5 rm"
+    expose:
+      - "8080"
+    external_links:
+      - "db:app-db"
+    security_opt:
+      - "label=role:app"

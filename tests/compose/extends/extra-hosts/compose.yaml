@@ -1,0 +1,11 @@
+services:
+  base:
+    image: busybox
+    extra_hosts:
+      - "base-host:1.1.1.1"
+      - "shared-host:1.1.1.1"
+
+  app:
+    extends: base
+    extra_hosts:
+      shared-host: 9.9.9.9

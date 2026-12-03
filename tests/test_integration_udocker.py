@@ -1,8 +1,7 @@
 """Integration scenarios for udocker with a real whoami service.
 
-The same test runs on the current host. Locally, the documented container
-command runs pytest inside an image that has udocker installed; CI runs pytest
-directly on the runner.
+These run directly on the current host. ``udocker`` is a development
+dependency; run ``udocker install`` once before using them.
 
 Skipped when udocker is unavailable or COMPOSE_OVERLAY_INTEGRATION=0 is set.
 """
@@ -16,6 +15,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 
 import pytest
@@ -53,7 +53,7 @@ def _free_port() -> int:
 
 
 def _stage_project(tmp_path: Path, name: str, **ports: int) -> Path:
-    project = tmp_path / name
+    project = tmp_path / f"{name}-{uuid.uuid4().hex[:8]}"
     project.mkdir()
     text = (INTEGRATION_DIR / name / "compose.yaml").read_text(
         encoding="utf-8"
@@ -111,7 +111,7 @@ def _app_manager(project: Path, data: Path, *args: str) -> int:
     )
 
 
-def test_container_execution_with_udocker(tmp_path):
+def test_whoami_with_udocker(tmp_path):
     step("pick a free localhost port")
     port = _free_port()
 
@@ -136,7 +136,7 @@ def test_container_execution_with_udocker(tmp_path):
         _app_manager(project, data, "down")
 
 
-def test_caddy_label_routing(tmp_path):
+def test_whoami_with_udocker_and_caddy(tmp_path):
     step("pick free localhost ports for whoami and caddy")
     whoami_port = _free_port()
     caddy_port = _free_port()

@@ -1,0 +1,18 @@
+services:
+  base:
+    image: busybox
+    secrets:
+      - source: base-secret
+        target: app-secret
+
+  app:
+    extends: base
+    secrets:
+      - source: app-secret
+        target: app-secret
+
+secrets:
+  base-secret:
+    file: ./base.secret
+  app-secret:
+    file: ./app.secret

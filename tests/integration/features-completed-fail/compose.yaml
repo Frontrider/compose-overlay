@@ -1,0 +1,15 @@
+services:
+  init:
+    image: busybox:latest
+    volumes:
+      - ./out:/out
+    command: ["sh", "-c", "echo failed > /out/init_failed; exit 7"]
+
+  after:
+    image: busybox:latest
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    volumes:
+      - ./out:/out
+    command: ["sh", "-c", "echo should-not-run > /out/after_failed"]

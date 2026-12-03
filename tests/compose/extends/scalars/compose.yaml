@@ -1,0 +1,10 @@
+services:
+  base:
+    image: busybox
+    user: root
+    command: ["sh", "-c", "echo base"]
+
+  app:
+    extends: base
+    user: "1000"
+    command: ["sh", "-c", "echo app"]

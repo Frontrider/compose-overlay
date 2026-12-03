@@ -1,0 +1,10 @@
+services:
+  app:
+    image: app
+    ports:
+      - "8080:80"
+    labels:
+      caddy_0: blog.example.com
+      caddy_0.reverse_proxy: "{{upstreams 80}}"
+      caddy_1: api.example.com
+      caddy_1.reverse_proxy: 127.0.0.1:9000

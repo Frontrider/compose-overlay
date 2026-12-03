@@ -1,0 +1,10 @@
+services:
+  restart:
+    image: busybox:latest
+    restart: always
+    volumes:
+      - ./out:/out
+    command:
+      - sh
+      - -c
+      - "echo restart >> /out/restart; sleep 1; exit 1"

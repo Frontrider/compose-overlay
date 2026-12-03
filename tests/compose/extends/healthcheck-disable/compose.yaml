@@ -1,0 +1,11 @@
+services:
+  base:
+    image: busybox
+    healthcheck:
+      test: ["CMD", "true"]
+      disable: false
+
+  app:
+    extends: base
+    healthcheck:
+      disable: true

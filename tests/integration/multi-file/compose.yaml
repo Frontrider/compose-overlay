@@ -1,0 +1,18 @@
+services:
+  app:
+    image: busybox:latest
+    volumes:
+      - ./out:/out
+    environment:
+      BASE: base
+      SHARED: base
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        labels: base
+    command: ["sh", "-c", "env > /out/multi_file"]
+
+  base_only:
+    image: busybox:latest
+    command: ["true"]

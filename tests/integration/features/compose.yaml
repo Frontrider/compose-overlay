@@ -1,0 +1,158 @@
+include:
+  - included.yaml
+
+services:
+  command:
+    image: busybox:latest
+    volumes:
+      - ./out:/out
+    command: ["sh", "-c", "echo command > /out/command"]
+
+  entrypoint:
+    image: busybox:latest
+    volumes:
+      - ./out:/out
+    entrypoint: ["sh", "-c", "echo entrypoint > /out/entrypoint"]
+
+  environment:
+    image: busybox:latest
+    volumes:
+      - ./out:/out
+    environment:
+      GREETING: hello
+    command:
+      - sh
+      - -c
+      - "printf '%s' \"$$GREETING\" > /out/environment"
+
+  env_file:
+    image: busybox:latest
+    volumes:
+      - ./out:/out
+    env_file:
+      - ./feature.env
+    command:
+      - sh
+      - -c
+      - "printf '%s' \"$$FROM_FILE\" > /out/env_file"
+
+  working_dir:
+    image: busybox:latest
+    volumes:
+      - ./out:/out
+    working_dir: /tmp
+    command: ["sh", "-c", "pwd > /out/working_dir"]
+
+  user:
+    image: busybox:latest
+    volumes:
+      - ./out:/out
+    user: "1000"
+    command: ["sh", "-c", "id -u > /out/user"]
+
+  hostname:
+    image: busybox:latest
+    volumes:
+      - ./out:/out
+    hostname: feature-host
+    command:
+      - sh
+      - -c
+      - "printf '%s' \"$$HOSTNAME\" > /out/hostname"
+
+  extra_hosts:
+    image: busybox:latest
+    volumes:
+      - ./out:/out
+    extra_hosts:
+      - "feature-extra:1.2.3.4"
+    command: ["sh", "-c", "grep feature-extra /etc/hosts > /out/extra_hosts"]
+
+  external_links:
+    image: busybox:latest
+    volumes:
+      - ./out:/out
+    external_links:
+      - "db:feature-db"
+    command: ["sh", "-c", "grep feature-db /etc/hosts > /out/external_links"]
+
+  depends_first:
+    image: busybox:latest
+    volumes:
+      - ./out:/out
+    command: ["sh", "-c", "echo first >> /out/depends_on"]
+
+  depends_second:
+    image: busybox:latest
+    volumes:
+      - ./out:/out
+    depends_on:
+      - depends_first
+    command: ["sh", "-c", "sleep 1; echo second >> /out/depends_on"]
+
+  bind:
+    image: busybox:latest
+    volumes:
+      - ./out:/out
+    command: ["sh", "-c", "echo bind > /out/bind"]
+
+  named:
+    image: busybox:latest
+    volumes:
+      - feature_data:/data
+    command: ["sh", "-c", "echo named > /data/named"]
+
+  named_container:
+    image: busybox:latest
+    container_name: feature_named_container
+    command: ["sh", "-c", "sleep 900"]
+
+  secret:
+    image: busybox:latest
+    volumes:
+      - ./out:/out
+    secrets:
+      - db_password
+    command: ["sh", "-c", "cat /run/secrets/db_password > /out/secret"]
+
+  config:
+    image: busybox:latest
+    volumes:
+      - ./out:/out
+    configs:
+      - source: app_conf
+        target: /app.conf
+    command: ["sh", "-c", "cat /app.conf > /out/config"]
+
+  network_server:
+    image: busybox:latest
+    volumes:
+      - ./out:/out
+    command: ["httpd", "-f", "-p", "${HTTP_PORT}", "-h", "/out"]
+
+  network_client:
+    image: busybox:latest
+    depends_on:
+      - network_server
+    volumes:
+      - ./out:/out
+    command:
+      - sh
+      - -c
+      - >-
+        for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30;
+        do wget -q -O /out/network http://network_server:${HTTP_PORT}/index.html && exit 0;
+        sleep 1;
+        done;
+        exit 1
+
+volumes:
+  feature_data:
+
+secrets:
+  db_password:
+    file: ./secrets/db.txt
+
+configs:
+  app_conf:
+    file: ./configs/app.conf

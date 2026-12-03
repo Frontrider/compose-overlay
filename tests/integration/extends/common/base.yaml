@@ -1,0 +1,7 @@
+services:
+  base:
+    image: busybox:latest
+    env_file: ./base.env
+    volumes:
+      - ./data:/data
+    command: ["true"]

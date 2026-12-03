@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 
 import pytest
@@ -15,6 +16,7 @@ from app_manager.stats import (
     MachineUsage,
 )
 from app_manager.volumes import MAPPING_FILENAME, STATE_DIR, VOLUMES_DIR
+from compose_files import compose_text, stage_project
 from steps import step
 
 
@@ -93,6 +95,53 @@ def test_project_name_and_file(compose_dir, capsys):
     out = capsys.readouterr().out
     assert "custom.yml" in out
     assert "--project-name demo" in out
+
+
+def test_multiple_compose_files_are_forwarded(compose_dir, capsys):
+    step("create a base and an override compose file")
+    override = compose_dir / "override.yml"
+    override.write_text("services: {}\n", encoding="utf-8")
+
+    step("run up with both files in dry-run mode")
+    code = cli.main(
+        [
+            "-C",
+            str(compose_dir),
+            "-f",
+            "compose.yaml",
+            "-f",
+            "override.yml",
+            "up",
+            "--dry-run",
+        ]
+    )
+
+    step("check both files were forwarded")
+    assert code == 0
+    out = capsys.readouterr().out
+    assert out.split().count("-f") == 2
+    assert "override.yml" in out
+
+
+def test_compose_file_environment_list_is_used(compose_dir, monkeypatch, capsys):
+    step("create an override compose file")
+    override = compose_dir / "override.yml"
+    override.write_text("services: {}\n", encoding="utf-8")
+
+    step("point COMPOSE_FILE at both files")
+    monkeypatch.setenv(
+        "COMPOSE_FILE",
+        f"compose.yaml{os.pathsep}override.yml",
+    )
+
+    step("run up in dry-run mode")
+    code = cli.main(["-C", str(compose_dir), "up", "--dry-run"])
+
+    step("check both files were forwarded")
+    assert code == 0
+    out = capsys.readouterr().out
+    assert out.split().count("-f") == 2
+    assert "override.yml" in out
 
 
 def test_global_flags_work_after_command(compose_dir, capsys):
@@ -868,3 +917,49 @@ def test_udocker_up_no_recreate_keeps_tmpfs_data(
     assert (path / "sentinel").read_text(encoding="utf-8") == "old"
 
 
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    (
+        ("cli/empty", "services: {}"),
+        ("cli/caddy", "caddy.reverse_proxy: 127.0.0.1:9000"),
+        ("cli/include", "base.yml"),
+        ("cli/volume", "db_data:"),
+        ("cli/external_volume", "external: true"),
+        ("cli/secret", "db_password:"),
+        ("cli/tmpfs", "o: size=64m"),
+    ),
+)
+def test_cli_compose_fixtures_are_readable(name, expected):
+    step(f"read the compose fixture {name}")
+    assert expected in compose_text(name)
+
+
+def test_include_fixture_stages_main_and_base(compose_dir, monkeypatch, capsys):
+    step("stage a compose fixture with an included base file")
+    stage_project("cli/include", compose_dir)
+    base = compose_dir / "base.yml"
+    monkeypatch.setattr(cli, "resolve_backend", lambda spec=None: udocker_backend())
+
+    step("run up in dry-run mode with the staged include fixture")
+    code = cli.main(["-C", str(compose_dir), "up", "--dry-run"])
+
+    step("check that the staged include files were forwarded")
+    assert code == 0
+    assert str(base.resolve()) in capsys.readouterr().out
+
+
+def test_caddy_fixture_dry_run_does_not_write(compose_dir, tmp_path, capsys):
+    step("load a compose fixture with caddy labels")
+    (compose_dir / "compose.yaml").write_text(
+        compose_text("cli/caddy"), encoding="utf-8"
+    )
+    target = tmp_path / "blog.caddy"
+
+    step("run up in dry-run mode with the staged caddy fixture")
+    code = cli.main(
+        ["-C", str(compose_dir), "--caddy", str(target), "up", "--dry-run"]
+    )
+
+    step("check that the fixture loaded and no caddy file was written")
+    assert code == 0
+    assert not target.exists()

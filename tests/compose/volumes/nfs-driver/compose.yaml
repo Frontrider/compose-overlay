@@ -1,0 +1,6 @@
+services:
+  cache:
+    image: redis
+volumes:
+  cache:
+    driver: nfs

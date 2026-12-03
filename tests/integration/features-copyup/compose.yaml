@@ -1,0 +1,15 @@
+services:
+  copyup:
+    image: busybox:latest
+    volumes:
+      - copy_data:/etc
+      - ./out:/out
+    command:
+      - sh
+      - -c
+      - >-
+        grep -q root /etc/passwd &&
+        echo copied > /out/copyup
+
+volumes:
+  copy_data:

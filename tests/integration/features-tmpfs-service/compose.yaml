@@ -1,0 +1,15 @@
+services:
+  tmpfs:
+    image: busybox:latest
+    volumes:
+      - ./out:/out
+    tmpfs:
+      - /cache:size=1m
+      - /run
+    command:
+      - sh
+      - -c
+      - >-
+        echo tmpfs > /cache/data;
+        echo run > /run/data;
+        cat /cache/data /run/data > /out/tmpfs_service

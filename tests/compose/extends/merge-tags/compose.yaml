@@ -1,0 +1,18 @@
+services:
+  base:
+    image: busybox
+    ports:
+      - "8080:80"
+    environment:
+      KEEP: base
+      RESET: base
+    dns:
+      - 1.1.1.1
+
+  app:
+    extends: base
+    ports: !override
+      - "8443:443"
+    environment:
+      RESET: !reset null
+    dns: !reset []

@@ -1,0 +1,16 @@
+services:
+  base:
+    image: busybox
+    blkio_config:
+      device_read_bps:
+        - path: /dev/a
+          rate: 1mb
+        - path: /dev/c
+          rate: 2mb
+
+  app:
+    extends: base
+    blkio_config:
+      device_read_bps:
+        - path: /dev/a
+          rate: 3mb

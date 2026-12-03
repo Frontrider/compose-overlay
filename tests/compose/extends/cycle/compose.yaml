@@ -1,0 +1,5 @@
+services:
+  first:
+    extends: second
+  second:
+    extends: first

@@ -1,0 +1,12 @@
+services:
+  base:
+    image: busybox
+    environment:
+      - A=one
+      - B=base
+
+  app:
+    extends: base
+    environment:
+      - B=app
+      - C=three

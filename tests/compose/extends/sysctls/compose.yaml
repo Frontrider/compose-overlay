@@ -1,0 +1,11 @@
+services:
+  base:
+    image: busybox
+    sysctls:
+      - net.core.somaxconn=1024
+      - kernel.msgmax=65536
+
+  app:
+    extends: base
+    sysctls:
+      kernel.msgmax: 131072

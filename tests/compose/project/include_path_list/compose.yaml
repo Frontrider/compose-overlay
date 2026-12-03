@@ -1,0 +1,5 @@
+include:
+  - path:
+      - one.yml
+      - two.yml
+services: {}

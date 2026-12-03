@@ -1,0 +1,14 @@
+services:
+  always:
+    image: busybox:latest
+    volumes:
+      - ./out:/out
+    command: ["sh", "-c", "echo always > /out/always"]
+
+  extra:
+    image: busybox:latest
+    profiles:
+      - extra
+    volumes:
+      - ./out:/out
+    command: ["sh", "-c", "echo extra > /out/extra"]

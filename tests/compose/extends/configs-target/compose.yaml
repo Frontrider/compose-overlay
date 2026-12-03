@@ -1,0 +1,18 @@
+services:
+  base:
+    image: busybox
+    configs:
+      - source: base-conf
+        target: /etc/app.conf
+
+  app:
+    extends: base
+    configs:
+      - source: app-conf
+        target: /etc/app.conf
+
+configs:
+  base-conf:
+    file: ./base.conf
+  app-conf:
+    file: ./app.conf

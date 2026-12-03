@@ -1,0 +1,15 @@
+services:
+  whoami:
+    image: traefik/whoami:latest
+    ports:
+      - "${WHOAMI_PORT}:80"
+    labels:
+      caddy: ":${CADDY_PORT}"
+      caddy.reverse_proxy: "{{upstreams 80}}"
+
+  caddy:
+    image: lucaslorentz/caddy-docker-proxy:2.9
+    ports:
+      - "${CADDY_PORT}:${CADDY_PORT}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock

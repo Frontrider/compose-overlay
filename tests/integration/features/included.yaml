@@ -1,0 +1,6 @@
+services:
+  included:
+    image: busybox:latest
+    volumes:
+      - ./out:/out
+    command: ["sh", "-c", "echo include > /out/include"]

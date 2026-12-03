@@ -1,0 +1,9 @@
+services:
+  db:
+    image: postgres
+    volumes:
+      - shared:/var/lib/postgresql/data
+volumes:
+  shared:
+    external: true
+    name: existing

@@ -1,0 +1,18 @@
+services:
+  base:
+    image: busybox
+    dns_search:
+      - example.com
+      - example.org
+    tmpfs:
+      - /run
+      - /cache
+
+  app:
+    extends: base
+    dns_search:
+      - example.org
+      - example.net
+    tmpfs:
+      - /cache
+      - /tmp

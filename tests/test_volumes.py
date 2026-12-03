@@ -13,6 +13,7 @@ from app_manager.volumes import (
     VolumeError,
     prepare_volume_links,
 )
+from compose_files import compose_text, stage_project
 from steps import step
 
 LOCAL_COMPOSE = """\
@@ -24,7 +25,6 @@ services:
 volumes:
   db_data:
 """
-
 
 def write_project(tmp_path, text=LOCAL_COMPOSE, name="demo"):
     compose = tmp_path / "compose.yaml"
@@ -986,7 +986,7 @@ def test_unsupported_yaml_tag_is_reported(tmp_path):
 services:
   web:
     image: nginx
-    ports: !reset []
+    ports: !unknown []
 volumes: {}
 """
     project = write_project(tmp_path, compose)
@@ -1032,8 +1032,9 @@ def test_project_name_is_normalized_from_directory(tmp_path):
     }
 
 
-def test_interpolated_volume_name_uses_fallback_key(tmp_path):
+def test_interpolated_volume_name_is_resolved(tmp_path, monkeypatch):
     step("define a volume whose name uses interpolation")
+    monkeypatch.setenv("DB_VOLUME", "shared-volume")
     compose = """\
 services:
   db:
@@ -1048,17 +1049,17 @@ volumes:
     step("prepare the volume links")
     plan = prepare_volume_links(project, data)
 
-    step("check the fallback key is used and a warning is reported")
+    step("check the interpolated name is used")
     assert plan.mappings == {
-        "demo_db_data": (
+        "shared-volume": (
             data / VOLUMES_DIR / "demo" / "db_data"
         ).resolve()
     }
-    assert any("uses interpolation" in w for w in plan.warnings)
 
 
-def test_interpolated_volume_key_is_skipped(tmp_path):
+def test_interpolated_volume_key_is_resolved(tmp_path, monkeypatch):
     step("define a volume key that uses interpolation")
+    monkeypatch.setenv("DB_VOLUME", "dbdata")
     compose = """\
 services:
   db:
@@ -1072,10 +1073,12 @@ volumes:
     step("prepare the volume links")
     plan = prepare_volume_links(project, data)
 
-    step("check the volume is skipped with a warning and nothing is written")
-    assert plan.mappings == {}
-    assert any("interpolation is not supported" in w for w in plan.warnings)
-    assert not data.exists()
+    step("check the interpolated volume key is mapped")
+    assert plan.mappings == {
+        "demo_dbdata": (
+            data / VOLUMES_DIR / "demo" / "dbdata"
+        ).resolve()
+    }
 
 
 def test_slot_and_data_path_are_the_same_directory(tmp_path):
@@ -1090,3 +1093,246 @@ def test_slot_and_data_path_are_the_same_directory(tmp_path):
     slot = data / VOLUMES_DIR / "demo" / "db_data"
     via_link = tmp_path / STATE_DIR / VOLUMES_DIR / "db_data"
     assert os.path.samefile(slot, via_link)
+
+
+def test_fixture_named_volume_is_mapped(tmp_path):
+    step("load the named volume fixture and prepare the volume links")
+    project = write_project(tmp_path, compose_text("volumes/named-volume"))
+    data = data_dir(tmp_path)
+    plan = prepare_volume_links(project, data)
+
+    step("check the fixture volume is mapped under the data folder")
+    assert plan.mappings == {
+        "demo_db_data": (data / VOLUMES_DIR / "demo" / "db_data").resolve()
+    }
+
+
+def test_fixture_included_volume_is_staged(tmp_path):
+    step("stage the fixture with its included compose file")
+    project_dir = stage_project("volumes/included-volume", tmp_path)
+    project = Project(
+        directory=project_dir,
+        compose_file=project_dir / "compose.yaml",
+        project_name="demo",
+    )
+    project = expand_includes(project)
+
+    step("prepare the volume links from the expanded fixture")
+    data = data_dir(tmp_path)
+    plan = prepare_volume_links(project, data)
+
+    step("check the included volume is mapped under the data folder")
+    assert plan.mappings == {
+        "demo_db_data": (data / VOLUMES_DIR / "demo" / "db_data").resolve()
+    }
+
+
+def test_fixture_no_volumes_is_a_no_op(tmp_path):
+    step("load the no-volumes fixture and prepare the volume links")
+    project = write_project(tmp_path, compose_text("volumes/no-volumes"))
+    plan = prepare_volume_links(project, data_dir(tmp_path))
+
+    step("check the fixture creates no mappings or data")
+    assert plan.mappings == {}
+    assert not data_dir(tmp_path).exists()
+
+
+def test_fixture_explicit_volume_name_uses_name_key(tmp_path):
+    step("load the explicit volume name fixture")
+    project = write_project(
+        tmp_path, compose_text("volumes/explicit-volume-name")
+    )
+    data = data_dir(tmp_path)
+    plan = prepare_volume_links(project, data)
+
+    step("check the explicit name is used as the mapping key")
+    assert plan.mappings == {
+        "shared-volume": (
+            data / VOLUMES_DIR / "demo" / "db_data"
+        ).resolve()
+    }
+
+
+def test_fixture_nfs_driver_warns(tmp_path):
+    step("load the nfs driver fixture")
+    project = write_project(tmp_path, compose_text("volumes/nfs-driver"))
+    plan = prepare_volume_links(project, data_dir(tmp_path))
+
+    step("check the fixture volume is stored locally with a warning")
+    assert any("driver 'nfs' is not supported" in w for w in plan.warnings)
+    assert plan.mappings["demo_cache"].is_dir()
+
+
+def test_fixture_external_volume_named_requires_mapping(tmp_path):
+    step("load the named external volume fixture without a mapping")
+    project = write_project(
+        tmp_path, compose_text("volumes/external-volume-named")
+    )
+
+    step("check preparation requires a mapping entry")
+    with pytest.raises(VolumeError, match="has no entry"):
+        prepare_volume_links(project, data_dir(tmp_path))
+
+
+def test_fixture_external_volume_key_uses_volume_key(tmp_path):
+    step("load the unnamed external volume fixture and map its key")
+    project = write_project(
+        tmp_path, compose_text("volumes/external-volume-key")
+    )
+    data = data_dir(tmp_path)
+    data.mkdir()
+    external = (tmp_path / "shared-data").resolve()
+    external.mkdir()
+    (data / MAPPING_FILENAME).write_text(
+        json.dumps({"version": 1, "volumes": {"shared": str(external)}}),
+        encoding="utf-8",
+    )
+
+    step("check the volume key maps to the external folder")
+    plan = prepare_volume_links(project, data)
+    assert plan.mappings == {"shared": external}
+
+
+def test_fixture_external_volume_legacy_name(tmp_path):
+    step("load the legacy external volume fixture and map its name")
+    project = write_project(
+        tmp_path, compose_text("volumes/external-volume-legacy")
+    )
+    data = data_dir(tmp_path)
+    data.mkdir()
+    external = (tmp_path / "shared-data").resolve()
+    external.mkdir()
+    (data / MAPPING_FILENAME).write_text(
+        json.dumps({"version": 1, "volumes": {"actual": str(external)}}),
+        encoding="utf-8",
+    )
+
+    step("check the legacy name maps to the external folder")
+    plan = prepare_volume_links(project, data)
+    assert plan.mappings == {"actual": external}
+
+
+def test_fixture_local_bind_device_placeholder(tmp_path):
+    step("load the local bind fixture with a substituted device path")
+    target = (tmp_path / "host-data").resolve()
+    target.mkdir()
+    project = write_project(
+        tmp_path, compose_text("volumes/local-bind-device", TARGET=target)
+    )
+    data = data_dir(tmp_path)
+    plan = prepare_volume_links(project, data)
+
+    step("check the substituted device path is mapped and linked")
+    slot = data / VOLUMES_DIR / "demo" / "cache"
+    assert plan.mappings == {"demo_cache": target}
+    assert slot.is_symlink()
+    assert slot.resolve() == target
+
+
+def test_fixture_local_bind_relative_device(tmp_path):
+    step("load the relative local bind fixture")
+    target = (tmp_path / "host-data").resolve()
+    target.mkdir()
+    project = write_project(
+        tmp_path, compose_text("volumes/local-bind-relative-device")
+    )
+    plan = prepare_volume_links(project, data_dir(tmp_path))
+
+    step("check the relative device resolves against the project folder")
+    assert plan.mappings == {"demo_cache": target}
+
+
+def test_fixture_local_bind_read_only_warns(tmp_path):
+    step("load the read-only local bind fixture")
+    target = (tmp_path / "host-data").resolve()
+    target.mkdir()
+    project = write_project(
+        tmp_path, compose_text("volumes/local-bind-read-only", TARGET=target)
+    )
+    plan = prepare_volume_links(project, data_dir(tmp_path))
+
+    step("check the fixture maps to the host folder with a warning")
+    assert plan.mappings == {"demo_cache": target}
+    assert any("read-only is not supported" in w for w in plan.warnings)
+
+
+def test_fixture_unsupported_driver_options_warn(tmp_path):
+    step("load the unsupported driver options fixture")
+    project = write_project(
+        tmp_path, compose_text("volumes/unsupported-driver-options")
+    )
+    plan = prepare_volume_links(project, data_dir(tmp_path))
+
+    step("check the fixture volume is stored locally with a warning")
+    assert any("driver options are not supported" in w for w in plan.warnings)
+    assert plan.mappings["demo_cache"].is_dir()
+
+
+def test_fixture_tmpfs_volume_uses_system_temp(tmp_path, monkeypatch):
+    step("load the tmpfs fixture and point its root at a test folder")
+    project = write_project(tmp_path, compose_text("volumes/tmpfs-volume"))
+    temp_root = (tmp_path / "system-temp").resolve()
+    monkeypatch.setattr(volumes_module, "_tmpfs_root", lambda: temp_root)
+
+    step("prepare the volume links and check the tmpfs location")
+    plan = prepare_volume_links(project, data_dir(tmp_path))
+    assert plan.mappings == {
+        "demo_cache": (temp_root / "demo" / "cache").resolve()
+    }
+    assert any("tmpfs is emulated" in w for w in plan.warnings)
+
+
+def test_fixture_unsupported_yaml_tag_is_reported(tmp_path):
+    step("load the unsupported yaml tag fixture")
+    project = write_project(
+        tmp_path, compose_text("volumes/unsupported-yaml-tag")
+    )
+
+    step("check preparation reports a parse error")
+    with pytest.raises(VolumeError, match="cannot parse"):
+        prepare_volume_links(project, data_dir(tmp_path))
+
+
+def test_fixture_invalid_volume_name_is_reported(tmp_path):
+    step("load the invalid volume name fixture")
+    project = write_project(
+        tmp_path, compose_text("volumes/invalid-volume-name")
+    )
+
+    step("check preparation reports the invalid volume name")
+    with pytest.raises(VolumeError, match="invalid volume name"):
+        prepare_volume_links(project, data_dir(tmp_path))
+
+
+def test_fixture_interpolated_volume_name_is_resolved(tmp_path, monkeypatch):
+    step("load the interpolated volume name fixture")
+    monkeypatch.setenv("DB_VOLUME", "shared-volume")
+    project = write_project(
+        tmp_path, compose_text("volumes/interpolated-volume-name")
+    )
+    data = data_dir(tmp_path)
+    plan = prepare_volume_links(project, data)
+
+    step("check the interpolated name is used")
+    assert plan.mappings == {
+        "shared-volume": (
+            data / VOLUMES_DIR / "demo" / "db_data"
+        ).resolve()
+    }
+
+
+def test_fixture_interpolated_volume_key_is_resolved(tmp_path, monkeypatch):
+    step("load the interpolated volume key fixture")
+    monkeypatch.setenv("DB_VOLUME", "dbdata")
+    project = write_project(
+        tmp_path, compose_text("volumes/interpolated-volume-key")
+    )
+    data = data_dir(tmp_path)
+    plan = prepare_volume_links(project, data)
+
+    step("check the interpolated key is mapped")
+    assert plan.mappings == {
+        "demo_dbdata": (
+            data / VOLUMES_DIR / "demo" / "dbdata"
+        ).resolve()
+    }

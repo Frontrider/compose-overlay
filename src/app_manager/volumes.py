@@ -22,7 +22,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
-from .project import Project, merge_compose_documents, normalize_project_name
+from .project import (
+    Project,
+    ProjectError,
+    load_compose_document,
+    normalize_project_name,
+)
 
 #: Must match udocker-compose's StateManager layout.
 STATE_DIR = ".udocker-compose"
@@ -448,46 +453,10 @@ def _atomic_write(path: Path, text: str) -> None:
 
 
 def _load_compose(project: Project) -> dict[str, Any]:
-    document: dict[str, Any] = {}
-    for path in (*project.included_files, project.compose_file):
-        document = merge_compose_documents(document, _load_compose_file(path))
-    return document
-
-
-def _load_compose_file(path: Path) -> dict[str, Any]:
-    yaml = _yaml()
     try:
-        with path.open("r", encoding="utf-8") as handle:
-            document = yaml.safe_load(handle)
-    except OSError as exc:
-        raise VolumeError(
-            f"cannot read {path}: {exc}; check that the file is readable, "
-            "then run up again"
-        ) from exc
-    except yaml.YAMLError as exc:
-        raise VolumeError(
-            f"cannot parse {path}: {exc}; fix the compose YAML, then run up again"
-        ) from exc
-
-    if document is None:
-        return {}
-    if not isinstance(document, dict):
-        raise VolumeError(
-            f"{path} does not contain a compose mapping; make sure it is a "
-            "compose YAML file, then run up again"
-        )
-    return document
-
-
-def _yaml():
-    try:
-        import yaml
-    except ImportError as exc:  # pragma: no cover - declared dependency
-        raise VolumeError(
-            "PyYAML is required for udocker named-volume handling; install it "
-            "with: pip install pyyaml"
-        ) from exc
-    return yaml
+        return load_compose_document(project)
+    except ProjectError as exc:
+        raise VolumeError(str(exc)) from exc
 
 
 def _mapping_key(

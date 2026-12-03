@@ -1,0 +1,18 @@
+services:
+  base:
+    image: busybox
+    volumes:
+      - shared:/data
+      - cache:/cache
+
+  app:
+    extends: base
+    volumes:
+      - other:/data
+      - logs:/logs
+
+volumes:
+  shared:
+  cache:
+  other:
+  logs:

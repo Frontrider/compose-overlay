@@ -1,0 +1,12 @@
+services:
+  anonymous:
+    image: busybox:latest
+    volumes:
+      - /data
+      - ./out:/out
+    command:
+      - sh
+      - -c
+      - >-
+        echo anonymous > /data/value;
+        cat /data/value > /out/anonymous
